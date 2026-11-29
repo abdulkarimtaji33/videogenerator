@@ -13,11 +13,14 @@ import { enqueue } from "./jobs/queue";
 import { query } from "./db";
 import { checkBlocked, pickProfile } from "./niche/profiles";
 import type { AnchorSpec, CreativeBrief, NicheProfile, Script, ScriptShot, SeoPackage, VerifiedFact, VideoFormat } from "./niche/types";
-import { generateText, textUsage } from "./openai";
+import { generateText, generateTextVia, textUsage } from "./openai";
+import { geminiGenerate } from "./providers/gemini";
+import { readTextSettings } from "./text/settings";
 import { makeImage } from "./images";
 import { STORAGE_ROOT } from "./pipeline";
 import { anchorImagePrompt, briefPrompt, buildVideoPrompt, expandBeatsPrompt, outlinePrompt, scriptPrompt, shortRoles, shotImagePrompt } from "./prompts";
 import { reviewAndFixScript } from "./script/review";
+import { reviewPlan } from "./script/planReview";
 import { parseSeo, seoCheck, seoPrompt } from "./seo/seo";
 import { mapWithConcurrency } from "./concurrency";
 import { localizeScript, maxSpokenWords } from "./script/localize";
@@ -292,6 +295,30 @@ export function resumeState(project: any): { brief: CreativeBrief; script: Scrip
   }
 }
 
+
+/**
+ * The model that does the plan review. A review has to find faults, so it gets a stronger setting than the writing steps: Gemini 3.8 Flash
+ * with high thinking (REVIEW_GEMINI_MODEL, REVIEW_GEMINI_THINKING), and when that model is busy or fails, the project's own text model.
+ * REVIEW_TEXT_PROVIDER (gemini, openai or ollama) picks a different provider for reviews altogether.
+ */
+export function reviewAsk(): Ask {
+  const forced = process.env.REVIEW_TEXT_PROVIDER;
+  const provider = forced === "gemini" || forced === "openai" || forced === "ollama" ? forced : readTextSettings().provider;
+  if (provider !== "gemini") return (system, user) => generateTextVia(provider, system, user);
+  const model = process.env.REVIEW_GEMINI_MODEL || "gemini-3.8-flash";
+  const thinking = process.env.REVIEW_GEMINI_THINKING || "high";
+  return async (system, user) => {
+    try {
+      const text = await geminiGenerate(system, user, { model, thinking, timeoutMs: 120_000 });
+      textUsage.getStore()?.add(`gemini:${model}(review)`);
+      return text;
+    } catch (e) {
+      console.warn(`Review model ${model} failed (${(e as Error)?.message}); using the project's text model.`);
+      return generateText(system, user);
+    }
+  };
+}
+
 /** Runs the niche pipeline and records on the project which text model(s) really wrote its plan (projects.text_models). */
 export async function runNichePipeline(projectId: number): Promise<void> {
   const used = new Set<string>();
@@ -396,6 +423,26 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
         reviewed.report.passed = reviewed.report.checks.every((c) => c.ok || c.id === "hook_type_rotates");
       }
       await query("UPDATE projects SET script_json = ?, review_json = ? WHERE id = ?", [JSON.stringify(finalScript), JSON.stringify(reviewed.report), projectId]);
+
+      // 6b. Plan review: ONE AI model reads everything generated so far (brief, anchors, hook, title, every line, caption, speaker and the exact
+      // image and video prompt of every shot) BEFORE any media is made, repairs what is wrong and records a report (projects.plan_review_json).
+      // It never looks at media. PLAN_REVIEW=on enables it (OFF by default until a real run shows it finds faults); a review that cannot run is recorded and never blocks the project.
+      if (process.env.PLAN_REVIEW === "on") {
+        await setStage(projectId, "plan review");
+        const pr = await reviewPlan({
+          ctx: { kind: profile.structure === "story" ? "story" : "explainer", idea, language, format, lengthSeconds, brief, hook, seo: seo ? { title: seo.chosenTitle, description: seo.description, tags: seo.tags } : null, script: finalScript },
+          ask: reviewAsk(),
+          step: jsonStep,
+          fits: (sh) => (sh.spoken ? wordCount(sh.spoken) <= maxSpokenWords(language) : wordCount(sh.narration) <= MAX_SHOT_WORDS),
+          maxRepairs: Number(process.env.PLAN_REVIEW_REPAIRS || 2),
+        });
+        finalScript = pr.ctx.script;
+        brief = pr.ctx.brief;
+        await query("UPDATE projects SET script_json = ?, brief_json = ?, plan_review_json = ? WHERE id = ?", [JSON.stringify(finalScript), JSON.stringify(brief), JSON.stringify(pr.report), projectId]);
+        if (pr.report.seo) {
+          await query("UPDATE projects SET chosen_title = COALESCE(?, chosen_title), title = COALESCE(?, title), description = COALESCE(?, description) WHERE id = ?", [pr.report.seo.title ?? null, pr.report.seo.title ?? null, pr.report.seo.description ?? null, projectId]);
+        }
+      }
     }
 
     // 7. Anchor reference images
