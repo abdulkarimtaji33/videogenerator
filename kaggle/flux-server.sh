@@ -131,7 +131,7 @@ curl -s -m 600 -X POST "http://127.0.0.1:$PORT/v1/images/generations" -H "Conten
 chmod +x "$W/cloudflared"
 URL=""
 start_tunnel() {
-  pkill -f "cloudflared tunnel" 2>/dev/null; sleep 1
+  pkill -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" 2>/dev/null; sleep 1
   : > "$W/tunnel.log"
   nohup "$W/cloudflared" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > "$W/tunnel.log" 2>&1 &
   local i
@@ -151,6 +151,6 @@ while true; do
   sleep 60
   n=$((n+1))
   curl -s -m 5 "http://127.0.0.1:$PORT/v1/models" | grep -q sd-cpp || { say "server stopped; restarting"; start_server; }
-  pgrep -f "cloudflared tunnel" >/dev/null || { say "tunnel stopped; restarting"; start_tunnel && say "FLUX_PUBLIC_URL=$URL"; }
+  pgrep -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" >/dev/null || { say "tunnel stopped; restarting"; start_tunnel && say "FLUX_PUBLIC_URL=$URL"; }
   [ $((n % 5)) -eq 0 ] && say "heartbeat FLUX_PUBLIC_URL=$URL"
 done
