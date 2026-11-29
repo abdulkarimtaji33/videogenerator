@@ -1,6 +1,6 @@
 // Speech (narration and character voices) settings. Kept in a small JSON file like the image and text settings, so the address of
 // the VoiceStudio server (it changes every time the Colab GPU session restarts) can be updated without a migration.
-// The API key is NEVER stored here: it stays in backend/.env as VOICESTUDIO_API_KEY.
+// The API key is NEVER stored here: it lives in storage/voice-key.txt (git-ignored) or backend/.env as VOICESTUDIO_API_KEY (see key.ts).
 
 import fs from "fs";
 import path from "path";

@@ -5,6 +5,7 @@ import https from "https";
 import { readImageSettings } from "../src/images/settings";
 import { pickReachableAddress, reachableLookup } from "../src/net/reachable";
 import { readVoiceSettings } from "../src/voice/settings";
+import { readVoiceKey } from "../src/voice/key";
 
 function get(url: string, headers: Record<string, string> = {}): Promise<{ status: number; ms: number; body: string }> {
   const u = new URL(url);
@@ -27,7 +28,7 @@ async function main() {
   for (const [name, url, path, headers] of [
     ["FLUX", flux, "/v1/models", {}],
     ["VoiceStudio", vs, "/health", {}],
-    ["VoiceStudio voices (with key)", vs, "/elevenlabs/v1/voices", process.env.VOICESTUDIO_API_KEY ? { "xi-api-key": process.env.VOICESTUDIO_API_KEY } : {}],
+    ["VoiceStudio voices (with key)", vs, "/elevenlabs/v1/voices", readVoiceKey() ? { "xi-api-key": readVoiceKey() } : {}],
   ] as [string, string, string, Record<string, string>][]) {
     if (!url || !url.startsWith("https")) {
       console.log(`${name}: ${url ? "local address " + url : "no address set"}`);

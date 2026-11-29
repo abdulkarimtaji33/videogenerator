@@ -3,7 +3,7 @@
 //   POST {url}/elevenlabs/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128   body {text, model_id, language_code, voice_settings:{speed}}
 //   POST {url}/v1/audio/transcriptions   (multipart: file, response_format=verbose_json, timestamp_granularities[]=word; Bearer key)
 //                                                                                  -> one segment per word with start/end (needs an ASR model installed)
-// The key is sent as xi-api-key and is read from VOICESTUDIO_API_KEY in backend/.env only.
+// The key is sent as xi-api-key. It is read at call time from storage/voice-key.txt, else VOICESTUDIO_API_KEY in backend/.env (voice/key.ts).
 //
 // All calls go through net/httpx.ts (not fetch): it connects over an address that answers, which a tunnel name needs on this PC.
 //
@@ -18,6 +18,7 @@ import os from "os";
 import path from "path";
 import { FFMPEG, ff, probe, run } from "../shorts/ffmpeg";
 import { VoiceStudioError } from "../voice/errors";
+import { readVoiceKey } from "../voice/key";
 import { readVoiceSettings } from "../voice/settings";
 import { generateWav } from "../voice/vsclient";
 import type { TtsProvider, TtsRequest } from "./types";
@@ -40,7 +41,7 @@ export function voiceIdFor(edgeVoice: string, voices: Record<string, string>): s
 
 const headers = (json: boolean): Record<string, string> => ({
   ...(json ? { "Content-Type": "application/json" } : {}),
-  ...(process.env.VOICESTUDIO_API_KEY ? { "xi-api-key": process.env.VOICESTUDIO_API_KEY } : {}),
+  ...(readVoiceKey() ? { "xi-api-key": readVoiceKey() } : {}),
 });
 
 /** One request to the server; a stalled or refused connection is retried a few times (the tunnel can blink). */
@@ -92,7 +93,7 @@ export async function transcribeWords(file: string, lang: string): Promise<{ wor
   // The OpenAI-style route gives a start and end per word (measured: Whisper large-v3 Turbo, one segment per word). The
   // ElevenLabs-style speech-to-text route returned the text but an empty word list, so it is not used. This route takes the key as a Bearer token.
   const m = multipart({ model: "whisper-1", language: lang, response_format: "verbose_json", "timestamp_granularities[]": "word" }, { name: "file", filename: "speech.mp3", type: "audio/mpeg", data: fs.readFileSync(file) });
-  const h: Record<string, string> = { "Content-Type": m.contentType, ...(process.env.VOICESTUDIO_API_KEY ? { Authorization: `Bearer ${process.env.VOICESTUDIO_API_KEY}` } : {}) };
+  const h: Record<string, string> = { "Content-Type": m.contentType, ...(readVoiceKey() ? { Authorization: `Bearer ${readVoiceKey()}` } : {}) };
   const r = await call("/v1/audio/transcriptions", { method: "POST", headers: h, body: m.body }, 120_000, 2);
   if (!r.ok) return [];
   let j: any = {};
@@ -216,7 +217,7 @@ export async function voiceStudioHealth(): Promise<VoiceStudioHealth> {
       engine: h?.engine ?? null,
       keyOk,
       voices,
-      detail: keyOk === false ? "The server answers but refuses the key: VOICESTUDIO_API_KEY in backend/.env does not match the server's key." : "ready",
+      detail: keyOk === false ? "The server answers but refuses the key: the key (storage/voice-key.txt or VOICESTUDIO_API_KEY in backend/.env) does not match the server's key." : "ready",
     };
   } catch (e: any) {
     return { online: false, detail: `VoiceStudio request failed: ${e?.code || e?.message || e}`, keyOk: null, voices: [] };

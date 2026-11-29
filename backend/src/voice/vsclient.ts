@@ -1,16 +1,17 @@
 // Calls to the VoiceStudio server that the Voices module needs beyond plain text-to-speech: voice profiles, voice design, the archetype
 // catalog, cloning, and the server's own /generate route. Everything goes through net/httpx (an address that really answers) and uses the
-// Bearer key from backend/.env (VOICESTUDIO_API_KEY), which is never sent to the browser.
+// Bearer key, read at call time (voice/key.ts: storage/voice-key.txt, else VOICESTUDIO_API_KEY), which is never sent to the browser.
 
 import { httpx, multipart, type HttpxResponse } from "../net/httpx";
 import { VoiceStudioError } from "./errors";
+import { readVoiceKey } from "./key";
 import { readVoiceSettings } from "./settings";
 
 const base = () => readVoiceSettings().voicestudioUrl;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const authHeaders = (extra: Record<string, string> = {}): Record<string, string> => ({
-  ...(process.env.VOICESTUDIO_API_KEY ? { Authorization: `Bearer ${process.env.VOICESTUDIO_API_KEY}` } : {}),
+  ...(readVoiceKey() ? { Authorization: `Bearer ${readVoiceKey()}` } : {}),
   ...extra,
 });
 
@@ -18,7 +19,7 @@ const authHeaders = (extra: Record<string, string> = {}): Record<string, string>
 async function send(method: "GET" | "POST" | "PUT" | "DELETE", path: string, opts: { headers?: Record<string, string>; body?: string | Buffer; elevenlabsKey?: boolean } = {}, timeoutMs = 60_000, tries = 3): Promise<HttpxResponse> {
   if (!base()) throw new VoiceStudioError("The VoiceStudio address is not set. Run: node scripts/set-voicestudio.js <url>");
   // The ElevenLabs-style routes want the key as xi-api-key; every other route wants it as a Bearer token.
-  const headers = opts.elevenlabsKey ? { ...(process.env.VOICESTUDIO_API_KEY ? { "xi-api-key": process.env.VOICESTUDIO_API_KEY } : {}), ...(opts.headers ?? {}) } : authHeaders(opts.headers);
+  const headers = opts.elevenlabsKey ? { ...(readVoiceKey() ? { "xi-api-key": readVoiceKey() } : {}), ...(opts.headers ?? {}) } : authHeaders(opts.headers);
   let last: unknown;
   for (let i = 0; i < tries; i++) {
     try {

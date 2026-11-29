@@ -14,6 +14,7 @@ import { generateTextVia } from "../openai";
 import { defaultTtsProvider } from "../providers";
 import { synthesizeVoiceStudio, voiceStudioHealth } from "../providers/voicestudio";
 import { probe } from "../shorts/ffmpeg";
+import { readVoiceKey } from "../voice/key";
 import { readVoiceSettings, writeVoiceSettings } from "../voice/settings";
 import { ollamaHealth } from "../providers/ollama";
 import { GEMINI_THINKING_LEVELS, RECOMMENDED_GEMINI_MODELS, RECOMMENDED_OLLAMA_MODELS, TEXT_PROVIDER_IDS, readTextSettings, writeTextSettings, type TextProviderId } from "../text/settings";
@@ -178,7 +179,7 @@ async function voiceStatus() {
     provider: s.provider,
     active: defaultTtsProvider(),
     url: s.voicestudioUrl,
-    keySet: !!process.env.VOICESTUDIO_API_KEY,
+    keySet: !!readVoiceKey(),
     providers: [
       { id: "voicestudio", label: "VoiceStudio (GPU server)", configured: !!s.voicestudioUrl, online: h ? h.online && h.keyOk !== false : undefined, detail: h ? (h.online ? h.detail : h.detail) : "No VoiceStudio address is set." },
       { id: "edge", label: "Microsoft Edge voices (free)", configured: true },
