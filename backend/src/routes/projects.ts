@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { query } from "../db";
-import { enqueue } from "../jobs/queue";
+import { enqueue, enqueueVideoOnce } from "../jobs/queue";
 import { asyncHandler } from "../asyncHandler";
 import { AppError } from "../errors";
 import { IMAGE_PROVIDER_IDS } from "../images/settings";
@@ -235,8 +235,8 @@ projectsRouter.post(
     if (!project) throw new AppError("project not found", 404);
     if (project.status !== "done") throw new AppError("The story and shot images are not finished yet.", 400);
     await query("UPDATE projects SET stage = 'queued for video', error_message = NULL WHERE id = ?", [projectId]);
-    await enqueue("project.video", { projectId }, { dedupeKey: `video:${projectId}:${Date.now()}` });
-    res.status(202).json({ ok: true });
+    const queued = await enqueueVideoOnce(projectId);
+    res.status(202).json({ ok: true, jobId: queued.id, alreadyRunning: queued.duplicate });
   })
 );
 

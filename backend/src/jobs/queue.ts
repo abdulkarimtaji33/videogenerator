@@ -53,6 +53,17 @@ export async function enqueue(type: string, payload: unknown = {}, opts: Enqueue
   return Number(r.insertId);
 }
 
+/**
+ * Queues the video job of a project unless one is already queued or running for it. The unique key of a job includes the time, so a repeated request
+ * (a double click, a restart that recovered the running job plus a new request) used to create a SECOND job, and two jobs make two sets of paid clips.
+ */
+export async function enqueueVideoOnce(projectId: number): Promise<{ id: number; duplicate: boolean }> {
+  const active = await query<any[]>("SELECT id FROM jobs WHERE type = 'project.video' AND status IN ('queued', 'running') AND JSON_VALUE(payload, '$.projectId') = ? LIMIT 1", [String(projectId)]);
+  if (active.length) return { id: Number(active[0].id), duplicate: true };
+  const id = await enqueue("project.video", { projectId }, { dedupeKey: `video:${projectId}:${Date.now()}` });
+  return { id, duplicate: false };
+}
+
 export async function claim(workerId: string, types?: string[]): Promise<Job | null> {
   const token = `${workerId}:${crypto.randomBytes(4).toString("hex")}`;
   const typeSql = types && types.length ? ` AND type IN (${types.map(() => "?").join(",")})` : "";

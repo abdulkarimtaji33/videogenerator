@@ -9,7 +9,7 @@ import { z } from "zod";
 import { gatherVerifiedFacts } from "./facts";
 import { generateHooks, recordHookUse, recentHookTypes } from "./hooks/engine";
 import type { HookType } from "./hooks/library";
-import { enqueue } from "./jobs/queue";
+import { enqueue, enqueueVideoOnce } from "./jobs/queue";
 import { query } from "./db";
 import { checkBlocked, pickProfile } from "./niche/profiles";
 import type { AnchorSpec, CreativeBrief, NicheProfile, Script, ScriptShot, SeoPackage, VerifiedFact, VideoFormat } from "./niche/types";
@@ -560,7 +560,7 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
 
     // Full mode goes straight on to the video (clips, narration, captions, QA).
     if (project.run_mode !== "plan") {
-      await enqueue("project.video", { projectId }, { dedupeKey: `video:${projectId}:${Date.now()}` });
+      await enqueueVideoOnce(projectId);
     }
   } catch (err) {
     console.error("niche pipeline failed:", err);

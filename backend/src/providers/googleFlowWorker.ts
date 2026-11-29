@@ -374,8 +374,23 @@ async function submit(page: Page, req: FlowRequest, before: number, onStatus?: (
   await box.fill(agentPrompt(req));
   await page.getByRole("button", { name: "Start generation" }).click({ timeout: 10_000 });
   onStatus?.("Prompt sent to the Flow agent...");
-  const t0 = Date.now();
+  let t0 = Date.now();
+  let tryAgains = 0;
   while (Date.now() - t0 < START_MS) {
+    // The agent sometimes answers "Something went wrong. Please try again." (a server hiccup on Flow's side, seen on shot 5): press its "Try again"
+    // button, up to 3 times, and give it a fresh start time each time. Nothing was charged: the video had not started.
+    if (await page.getByText(/something went wrong/i).first().isVisible().catch(() => false)) {
+      if (tryAgains >= 3) throw new Error('Flow did not start the video: it kept answering "Something went wrong" (3 tries).');
+      const again = page.getByRole("button", { name: /^try again$/i }).first();
+      if (await again.isVisible().catch(() => false)) {
+        tryAgains++;
+        logger.warn("flow agent said something went wrong; pressing Try again", { tryAgains });
+        await again.evaluate((el) => (el as HTMLElement).click()).catch(() => undefined);
+        t0 = Date.now();
+        await sleep(4000);
+        continue;
+      }
+    }
     // The cost question: approve it (the cost is the model's price for one clip, shown in the question).
     const approve = page.getByText("Approve", { exact: true }).first();
     if (await approve.isVisible().catch(() => false)) {
