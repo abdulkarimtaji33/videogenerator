@@ -149,6 +149,21 @@ Verified for real (live server or real services):
 - A possible third file: CUDA 12 with the CUDA runtime linked inside the program, for machines whose installed CUDA or driver is older (Kaggle's is unknown, so the CUDA 13 file may not run there). Not planned in detail.
 - Nothing of this can be tested without renting a 4090 (the Hostinger GPU page listed RTX 4090 24 GB at Rs.116 per hour and RTX 5090 at Rs.177 per hour, billed while you hold it; its terms and whether we get a root terminal and outgoing connections are not known). The 4090's speed is also only an estimate: about 6 to 12 s per plain 576x1024 image and 20 to 30 s with references (T4 measured: 29 s and about 90 s), so about 300 to 600 plain images per hour.
 
+## Kaggle as the second GPU (verified 2026-11-29)
+Colab's free GPU quota ran out, so the same setup was run on Kaggle ("GPU T4 x2", Internet on, 30 hours per week; the dialog said "You have 30 hours remaining"). **It works, and it needs no compile:** the GitHub release file ran unchanged ("GPU compute capability: 75 ... using the prebuilt server sm75 (no build needed)"), so Kaggle's CUDA and driver accept the CUDA 13 build.
+
+Measured on Kaggle: both T4s are listed; a session shows a 24 hour clock; FLUX models (about 6 GB) took about 5 minutes (about 5 MB/s, slower than Colab); the test image 576x1024 took **14 s** on the server; through the app (the picture travels back through the tunnel) 25 s for the first plain image and 38 s for the second; VoiceStudio's packages (8.6 GB) installed in about 5 minutes; the disk has terabytes free.
+
+How to set it up (all through the browser, once per new notebook):
+1. kaggle.com, Create, Notebook. **The editor can open blank**: reload the page and the default code cell appears.
+2. Settings, Accelerator, "GPU T4 x2" (a dialog asks to confirm); Internet is already on if the Settings menu says "Turn off internet".
+3. Replace the default cell with two `!curl ... -o f.sh` / `-o v.sh` lines (the two launcher scripts). **`!cmd &` does not work on Kaggle** ("Background processes not supported"): start them from a Python cell instead:
+   `import subprocess; subprocess.Popen("nohup bash f.sh > /kaggle/working/flux.log 2>&1 &", shell=True, start_new_session=True)` and the same for `v.sh` with `/kaggle/working/vs.log`.
+4. Read the logs with a cell such as `!tail -n 5 /kaggle/working/flux.log`. The editor adds an indent after a line that has a loop, so write loops on one line, or remove the indent with Home then Backspace.
+5. The addresses are in the logs as `FLUX_PUBLIC_URL=` and `VOICESTUDIO_PUBLIC_URL=`; the voice key is the `VOICESTUDIO_KEY_GENERATED=` line of `vs.log`.
+
+**Bug found and fixed (commit ccfcb39):** when both launchers ran on the same machine, the FLUX launcher's tunnel code killed every Cloudflare tunnel, including VoiceStudio's (it restarted by itself with a new address, 2 minutes in). Each launcher now only touches its own tunnel. The Kaggle session started before the fix still works; its voice address is the last one in the log.
+
 ## Automating the start-up (planned; the owner wants it fully automatic)
 Free sessions end after about 1.5 hours, so the start-up must be repeatable without a person. Rules: no key is ever typed (the VoiceStudio script makes its own); the Google sign-in is done once by the owner in a dedicated Chrome profile; the script waits for real signals (never fixed delays); it stops and reports on a CAPTCHA or the "usage limits" dialog; it falls back to Kaggle, then to the Microsoft voices and the slow local FLUX.
 
