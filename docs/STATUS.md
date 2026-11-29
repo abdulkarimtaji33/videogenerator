@@ -51,6 +51,14 @@ Checked live on three niches (space, Roman history, robot series): the right anc
 - **Test videos in progress:** project 13 (two robot friends, Urdu, dialogue) and project 14 (original anime, Urdu, dialogue), 48 s each, FLUX images, Veoframe clips. The Urdu lines of both were written by hand because the 4B model's Urdu was not good enough to show. FLUX renders shots with references at about 16 minutes each (8.6 without references); sd-server evidently resizes references itself, so shrinking them before sending changed nothing measurable.
 - **Fixed:** the plan builder now really resumes after an interruption (the job handler used to delete shot rows first). Verified for real on these two projects (several restarts, finished images kept).
 
+## Updated 2026-11-28: Voices module and Hindi
+- New page **Voices** (`/voices`): compare voices side by side in Hindi, Urdu and English, design, browse, clone, cast, history, with a clarity check on every VoiceStudio take. Details, what was verified and what was not: `docs/Colab-FLUX-and-VoiceStudio.md`.
+- Hindi is the default language in the new-project and channel menus; the backend still supports Urdu.
+- VoiceStudio videos use the ElevenLabs-style route (measured to give correct Hindi); the native `/generate` route gave garbled Hindi in a measured take and is experimental. Word timings come from `/v1/audio/transcriptions`.
+- Cast and generation settings are per language (`hi:narrator` keys in `storage/voice-settings.json`).
+- The Colab GPU runtime is not persistent; the Drive cache keeps only the FLUX server build (the Drive had 2.9 GB free).
+- Not verified while the GPU server was down: catalog filters, clone, the Hindi-reference design comparison, the cast used by a real video. `backend/scripts/voice-quality-probe.ts` is ready to measure what improves the Hindi.
+
 ## Known blockers
 - No NVIDIA GPU (Intel HD 520 only), so FLUX is slow (see above).
 - OpenAI credits are exhausted (429). Text, Whisper and OpenAI images fail until credits are added; a new full plan-only run could not be done.

@@ -97,6 +97,45 @@ Voices made on 2026-11-28 (descriptions and seeds; the ids belong to that one se
 
 Note: the commercial-use warning is real. If a channel using these voices is monetized, check the licence terms first, or switch to an Apache-2.0 model (VoxCPM2, which has Hindi but no Urdu).
 
+## The Voices module (page /voices in the app)
+Open it at http://localhost:4500/voices (backend on :4501). It lets you hear every voice in **Hindi, Urdu and English** (one switch at the top), compare them side by side, and choose who speaks in videos. The new-project and channel menus offer Hindi and English; Urdu is available in this module and in the backend.
+
+| Section | What it does |
+|---|---|
+| Compare | Pick a line (five sample lines per language, or your own) and several voices, press Generate: one card per voice with a waveform, play/pause, the words lighting up as they are spoken, a star rating, a **clarity chip**, playback speed, and "Use as narrator / male / female". |
+| Library | All voices: VoiceStudio profiles and the Microsoft voices, with filters, rename, delete (inline confirm) and "add to compare". |
+| Design | Make a voice from a description (gender, age, pitch, style, accent). Shows what the server understood and what it ignored. The reference sample is spoken in the voice's own language. "Try 4 seeds" makes four variants. |
+| Catalog | The server's ready-made voices (1126 at last count, mostly English), filtered by language, gender, age and use. |
+| Clone | From an upload or a microphone recording. A confirmation that the voice is your own, or that you have the rights, is required. |
+| Cast | Per language: which voice is the narrator, male 1 and 2, female 1 and 2, plus speed (and, experimental, guidance and steps) for videos. |
+| History | Every take made, rated and filtered. Takes are kept in `backend/storage/voice-lab` (git-ignored). |
+
+Keyboard: click a card, Space plays or pauses, 1 to 5 rates it, the arrow keys move the waveform.
+
+How it fits together: the browser only talks to the backend (`/api/voices/...`, `backend/src/routes/voices.ts`); the backend talks to VoiceStudio with the key from `backend/.env`. Takes are made one voice at a time (the GPU is shared). The server's health is checked with a 6 second cap and remembered for 15 seconds, so a down Colab never freezes the page: the Microsoft voices and the sample lines still work.
+
+**The clarity chip, and what it can and cannot tell you.** After each VoiceStudio take, the speech-recognition model listens to it and the module counts how many of the written words it heard back. High ("clear") means it was spoken as written; low ("garbled?") means cut off or mispronounced speech. It does **not** say whether a voice sounds native or natural: only a speaker of the language can judge that, so rate takes yourself.
+
+**The finding that matters most (measured 2026-11-28).** VoiceStudio has two ways to speak:
+- the **standard route** (the ElevenLabs-style one, `/elevenlabs/v1/text-to-speech/...`): the finished Hindi samples came from it, and Whisper heard them back correctly (20 and 22 words, transcript equal to the text);
+- the **native route** (`POST /generate`): a Hindi take through it was 1.9 s long for a 14-word sentence and Whisper heard it as "कुई कुई कुई कुई" (clarity 0%). A second probe sentence was also very short (1.63 s for 9 words).
+
+So the app uses the standard route for videos and for Compare by default. The native route (it takes guidance, steps and a seed) is available as "experimental": it is used for videos only if guidance or steps are set in Cast. Whether its problem is the language code (`hi` instead of `Hindi`) is untested: `backend/scripts/voice-quality-probe.ts` tests exactly that, among other ideas.
+
+### What was verified, and how (2026-11-28)
+Verified for real (live server or real services):
+- VoiceStudio status (online, CUDA T4, models installed); sample takes in Hindi, Urdu and English through the backend with the native route; the standard route and word timings from `/v1/audio/transcriptions`; design and profile creation (five voices). All earlier the same day while the Colab server was up.
+- Microsoft voices through the module's API: an English take (3.5 s, 12 word timings); Hindi and Urdu worked in some tries and failed in others with Microsoft's own throttling (HTTP 429 or "no audio"), so they are intermittent, and the page shows the reason with a "Try again" button.
+- In a real browser (Chrome, localhost:4500): Compare with two Hindi Microsoft voices (cards, waveform, play, the words lighting up in time), the Urdu line right to left, dark and light themes, and the Library, Design, Catalog, Cast and History sections in their offline state; the clarity chip on the stored garbled take.
+- Tests: backend type-check, frontend type-check and `next build`; the full backend suite passed (38 files, 373 tests) before the last few changes; the module's own tests (take storage, cast, routes, failures, clarity) pass: see `backend/test/voiceLab.test.ts`, `voiceMatch.test.ts`, `voicestudio.test.ts`. VoiceStudio failure replies (a licence gate, a server error) come from a tiny local server, because a real server cannot be made to give them on demand; that is the only mock.
+
+**NOT verified (the Colab server was down when this was finished):** the Catalog filters and previews (the language filter value is the full name, e.g. `Hindi`; one probe through the filter returned no items and was not repeated), using a catalog voice, Clone, designing a voice with a Hindi reference sentence and comparing it with the English-reference one, the native route with a language name, the cast being used by a real video, and any claim that a voice sounds better. Not checked visually: the layout at 1024 and 390 px wide (resizing the browser window was avoided because it is shared), and the page with VoiceStudio online (VoiceStudio cards and the clarity chip on fresh takes).
+
+### Ready to run when the server is back
+1. `node scripts/set-voicestudio.js <new address>` (see Starting it above), then open /voices.
+2. `npx tsx scripts/voice-quality-probe.ts` (from `backend/`): makes comparable takes of one line (an existing voice on both routes, a new voice with a Hindi reference sample, the native route with `hi` and `Hindi`, catalog voices, Microsoft as the baseline) and prints a table with clarity, length and speed. It has not been run yet.
+3. Listen, rate the takes in History, and set the Cast.
+
 ## What each file does
 | File | Role |
 |---|---|
