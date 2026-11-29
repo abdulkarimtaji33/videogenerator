@@ -22,6 +22,7 @@ export default function Header() {
             ["/channels", "Channels"],
             ["/topics", "Topics"],
             ["/review", "Review"],
+            ["/voices", "Voices"],
             ["/analytics", "Analytics"],
             ["/settings", "Settings"],
           ].map(([href, label]) => (
