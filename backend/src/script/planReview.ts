@@ -360,6 +360,32 @@ export function applyPatch(
   return { ctx: { ...ctx, brief, seo, script: { ...ctx.script, shots } }, changes, rejected };
 }
 
+/** Faults a program can find for certain (so the review does not depend on the model noticing them): repeated words, wrong script, bad captions. */
+export function deterministicIssues(ctx: PlanContext): PlanIssue[] {
+  const out: PlanIssue[] = [];
+  const strip = (w: string) => w.replace(/[.,!?।؟،"'“”]/g, "");
+  const script = ctx.language === "hi" ? /[ऀ-ॿ]/ : ctx.language === "ur" ? /[؀-ۿ]/ : null;
+  for (const s of ctx.script.shots) {
+    const words = (s.spoken ?? s.narration).trim().split(/\s+/);
+    for (let i = 1; i < words.length; i++) {
+      if (strip(words[i]).length > 1 && strip(words[i]) === strip(words[i - 1])) {
+        out.push({ shot: s.index, area: "language", severity: "fix", problem: `The line repeats the word "${strip(words[i])}" twice in a row.`, fix: "Remove the repeated word (in the spoken line and in the caption)." });
+        break;
+      }
+    }
+    if (script && s.spoken) {
+      if (!script.test(s.spoken)) out.push({ shot: s.index, area: "language", severity: "fix", problem: "The spoken line is not written in the native script of the language.", fix: "Write the spoken line in the native script." });
+      if (!s.roman || !s.roman.trim()) out.push({ shot: s.index, area: "language", severity: "fix", problem: "The shot has no Roman-letter caption.", fix: "Add the Roman-letter caption of the spoken line." });
+      else if (/[^\x20-\x7E’‘]/.test(s.roman)) out.push({ shot: s.index, area: "language", severity: "fix", problem: "The Roman caption contains characters that are not plain Roman letters.", fix: "Rewrite the caption in plain Roman letters only." });
+      else if (strip(s.roman).split(/\s+/).filter(Boolean).length !== strip(s.spoken).split(/\s+/).filter(Boolean).length) {
+        out.push({ shot: s.index, area: "language", severity: "note", problem: "The Roman caption and the spoken line have a different number of words.", fix: "Make the caption transliterate the spoken line word for word." });
+      }
+    }
+    if (!s.visual || s.visual.trim().length < 20) out.push({ shot: s.index, area: "prompts", severity: "block", problem: "The shot has no usable on-screen description, so its image and video prompts are empty.", fix: "Write the on-screen description (one action, the place, one camera move)." });
+  }
+  return out;
+}
+
 const hasOpenIssues = (issues: PlanIssue[]) => issues.some((i) => i.severity === "block" || i.severity === "fix");
 
 export interface PlanReviewArgs {
@@ -385,7 +411,7 @@ export async function reviewPlan(args: PlanReviewArgs): Promise<{ ctx: PlanConte
       const review = await args.step(args.ask, REVIEW_SYSTEM, `Here is the plan to review:\n${JSON.stringify(pkg, null, 1)}`, ReviewSchema);
       // The reviewer's own evidence can contradict its verdict (a beat it could not find): those become issues too and cap the score.
       const derived = deriveIssues(review.storyCheck, ctx.kind);
-      const issues = [...review.issues, ...derived];
+      const issues = [...review.issues, ...derived, ...deterministicIssues(ctx)];
       const score = derived.length ? Math.min(review.score, 69) : review.score;
       report.rounds = round;
       report.score = score;

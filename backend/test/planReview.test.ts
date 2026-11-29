@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import type { CreativeBrief, Script, ScriptShot } from "../src/niche/types";
-import { applyPatch, buildPackage, deriveIssues, reviewPlan, type PlanContext } from "../src/script/planReview";
+import { applyPatch, buildPackage, deriveIssues, deterministicIssues, reviewPlan, type PlanContext } from "../src/script/planReview";
 
 const brief: CreativeBrief = {
   niche: "character_series",
@@ -131,6 +131,30 @@ describe("deriveIssues", () => {
   it("adds nothing for an explainer or when there is no story check", () => {
     expect(deriveIssues(undefined, "story")).toEqual([]);
     expect(deriveIssues({ ideaRequirements: [{ requirement: "x", met: false, evidence: "" }], placeByShot: [], placeChanges: [] } as any, "explainer")).toEqual([]);
+  });
+});
+
+describe("deterministicIssues (no model involved)", () => {
+  it("finds a repeated word, a line outside the native script and a bad Roman caption", () => {
+    const bad: PlanContext = {
+      ...ctx,
+      script: {
+        ...script,
+        shots: [
+          shot(1, { spoken: "एक ऐसा जादुई जादुई तोहफा", roman: "ek aisa jadui jadui tohfa" }),
+          shot(2, { spoken: "this is English", roman: "this is English" }),
+          shot(3, { spoken: "नमस्ते दोस्तो", roman: "नमस्ते दोस्तो" }),
+        ],
+      } as Script,
+    };
+    const text = deterministicIssues(bad).map((i) => `${i.shot}:${i.problem}`).join("\n");
+    expect(text).toMatch(/1:The line repeats the word "जादुई"/);
+    expect(text).toMatch(/2:The spoken line is not written in the native script/);
+    expect(text).toMatch(/3:The Roman caption contains characters that are not plain Roman letters/);
+  });
+  it("finds nothing in a clean plan and ignores English videos' script rules", () => {
+    expect(deterministicIssues(ctx)).toEqual([]);
+    expect(deterministicIssues({ ...ctx, language: "en", script: { ...script, shots: [shot(1, { spoken: undefined, roman: undefined, narration: "A calm line." })] } as Script })).toEqual([]);
   });
 });
 
