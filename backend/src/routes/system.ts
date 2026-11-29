@@ -193,7 +193,8 @@ systemRouter.get("/voice", asyncHandler(async (_req, res) => res.json(await voic
 const VoiceSettingsPatch = z.object({
   provider: z.enum(["voicestudio", "edge"]).optional(),
   voicestudioUrl: z.union([z.literal(""), z.string().url()]).optional(),
-  voices: z.record(z.string().regex(/^[a-z]+(-\d)?$/), z.string().min(1).max(120)).optional(),
+  // "narrator", "male-0", "female", or a per-language slot such as "hi:narrator" / "ur:female-0"
+  voices: z.record(z.string().regex(/^([a-z]{2}:)?[a-z]+(-\d)?$/), z.string().min(1).max(120)).optional(),
 });
 
 systemRouter.put(

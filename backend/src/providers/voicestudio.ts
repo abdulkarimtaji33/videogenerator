@@ -14,26 +14,28 @@
 import fs from "fs";
 import { logger } from "../log";
 import { httpx, multipart, type HttpxResponse } from "../net/httpx";
-import { FFMPEG, probe, run } from "../shorts/ffmpeg";
+import os from "os";
+import path from "path";
+import { FFMPEG, ff, probe, run } from "../shorts/ffmpeg";
+import { VoiceStudioError } from "../voice/errors";
 import { readVoiceSettings } from "../voice/settings";
+import { generateWav } from "../voice/vsclient";
 import type { TtsProvider, TtsRequest } from "./types";
 import { voiceSlot } from "./voices";
+
+export { VoiceStudioError };
 
 const base = () => readVoiceSettings().voicestudioUrl;
 const wordsFileFor = (mp3: string) => `${mp3}.words.json`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export class VoiceStudioError extends Error {
-  constructor(message: string, public status = 0) {
-    super(message);
-    this.name = "VoiceStudioError";
-  }
-}
-
-/** The VoiceStudio voice id for an Edge-style voice id: the slot's own voice, else the role's, else the engine's default voice. */
+/**
+ * The VoiceStudio voice id for an Edge-style voice id. Looked up in this order, so the Voices module can cast each language separately:
+ * "<lang>:<slot>" (hi:narrator), the plain slot, "<lang>:<role>", the plain role, then the engine's default voice.
+ */
 export function voiceIdFor(edgeVoice: string, voices: Record<string, string>): string {
-  const { slot, role } = voiceSlot(edgeVoice);
-  return voices[slot] || voices[role] || "default";
+  const { slot, role, lang } = voiceSlot(edgeVoice);
+  return voices[`${lang}:${slot}`] || voices[slot] || voices[`${lang}:${role}`] || voices[role] || "default";
 }
 
 const headers = (json: boolean): Record<string, string> => ({
@@ -86,7 +88,7 @@ export async function speechSpan(file: string): Promise<{ start: number; end: nu
 }
 
 /** Timings VoiceStudio's own transcription gives for the words of the speech (empty when it cannot). */
-async function transcribeWords(file: string, lang: string): Promise<{ word: string; start: number; end: number }[]> {
+export async function transcribeWords(file: string, lang: string): Promise<{ word: string; start: number; end: number }[]> {
   // The OpenAI-style route gives a start and end per word (measured: Whisper large-v3 Turbo, one segment per word). The
   // ElevenLabs-style speech-to-text route returned the text but an empty word list, so it is not used. This route takes the key as a Bearer token.
   const m = multipart({ model: "whisper-1", language: lang, response_format: "verbose_json", "timestamp_granularities[]": "word" }, { name: "file", filename: "speech.mp3", type: "audio/mpeg", data: fs.readFileSync(file) });
@@ -110,30 +112,56 @@ export async function synthesizeVoiceStudio(req: TtsRequest): Promise<void> {
   if (!s.voicestudioUrl) throw new VoiceStudioError("The VoiceStudio address is not set. Run: node scripts/set-voicestudio.js <url>");
   const { lang } = voiceSlot(req.voice);
   const voiceId = voiceIdFor(req.voice, s.voices);
-  const path = `/elevenlabs/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
-  const body = JSON.stringify({ text: req.text, model_id: s.voicestudioModel, language_code: lang, voice_settings: { speed: req.speed || 1 } });
   fs.rmSync(wordsFileFor(req.outFile), { force: true });
   await waitReachable();
 
-  // The first request of a fresh server can take minutes (it downloads the model), and a tunnel can drop: retry a few times.
-  let last = "";
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // The standard route is the ElevenLabs-style one: the finished Hindi samples came from it and the speech recogniser heard them back
+  // correctly (measured). The server's native /generate route is used only when guidance or steps were set for this language in the Voices
+  // module (Cast), because it takes those settings; in a measured Hindi take it returned short garbled speech, so it is experimental.
+  // If it fails for a reason other than a wrong key or a licence gate, the standard route is tried.
+  const gen = s.generation?.[lang] ?? {};
+  let done = false;
+  if (gen.guidance !== undefined || gen.steps !== undefined) {
     try {
-      const r = await httpx(`${s.voicestudioUrl}${path}`, { method: "POST", headers: headers(true), body }, 600_000);
-      if (r.ok) {
-        fs.writeFileSync(req.outFile, r.body);
-        if (r.body.length < 2000 || (await probe(req.outFile)).duration < 0.3) throw new VoiceStudioError("VoiceStudio returned no usable audio.");
-        break;
+      const g = await generateWav({ text: req.text, language: lang, profileId: voiceId, speed: (req.speed || 1) * (gen.speed ?? 1), guidance: gen.guidance, steps: gen.steps });
+      const wav = path.join(os.tmpdir(), `vs-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.wav`);
+      fs.writeFileSync(wav, g.wav);
+      try {
+        await ff(["-y", "-i", wav, "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", req.outFile]);
+      } finally {
+        fs.rmSync(wav, { force: true });
       }
-      last = `VoiceStudio ${r.status}: ${r.text().slice(0, 300)}`;
-      // A wrong key, a licence gate, an unknown voice or a bad request will not get better by asking again.
-      if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) throw new VoiceStudioError(last, r.status);
+      if ((await probe(req.outFile)).duration < 0.3) throw new VoiceStudioError("VoiceStudio returned no usable audio.");
+      done = true;
     } catch (e: any) {
-      if (e instanceof VoiceStudioError && e.status) throw e;
-      last = e instanceof VoiceStudioError ? e.message : `VoiceStudio request failed: ${e?.code || e?.message || e}`;
+      if (e instanceof VoiceStudioError && (e.status === 401 || e.status === 403)) throw e;
+      logger.warn("voicestudio /generate failed; trying the standard route", { error: String(e?.message ?? e).slice(0, 160) });
     }
-    if (attempt === 3) throw new VoiceStudioError(`${last} Is the VoiceStudio server (Colab) running, and is the address current?`);
-    await sleep(5000 * (attempt + 1));
+  }
+
+  if (!done) {
+    const ttsPath = `/elevenlabs/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
+    const body = JSON.stringify({ text: req.text, model_id: s.voicestudioModel, language_code: lang, voice_settings: { speed: (req.speed || 1) * (gen.speed ?? 1) } });
+    // The first request of a fresh server can take minutes (it downloads the model), and a tunnel can drop: retry a few times.
+    let last = "";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const r = await httpx(`${s.voicestudioUrl}${ttsPath}`, { method: "POST", headers: headers(true), body }, 600_000);
+        if (r.ok) {
+          fs.writeFileSync(req.outFile, r.body);
+          if (r.body.length < 2000 || (await probe(req.outFile)).duration < 0.3) throw new VoiceStudioError("VoiceStudio returned no usable audio.");
+          break;
+        }
+        last = `VoiceStudio ${r.status}: ${r.text().slice(0, 300)}`;
+        // A wrong key, a licence gate, an unknown voice or a bad request will not get better by asking again.
+        if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) throw new VoiceStudioError(last, r.status);
+      } catch (e: any) {
+        if (e instanceof VoiceStudioError && e.status) throw e;
+        last = e instanceof VoiceStudioError ? e.message : `VoiceStudio request failed: ${e?.code || e?.message || e}`;
+      }
+      if (attempt === 3) throw new VoiceStudioError(`${last} Is the VoiceStudio server (Colab) running, and is the address current?`);
+      await sleep(5000 * (attempt + 1));
+    }
   }
 
   // word timings for the captions

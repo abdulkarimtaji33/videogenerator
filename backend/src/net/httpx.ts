@@ -9,6 +9,8 @@ import { forgetAddress, reachableLookup } from "./reachable";
 export interface HttpxResponse {
   ok: boolean;
   status: number;
+  /** Response headers, names in lower case. */
+  headers: http.IncomingHttpHeaders;
   body: Buffer;
   text(): string;
   json(): any;
@@ -34,7 +36,7 @@ export function httpx(url: string, init: HttpxInit = {}, timeoutMs = 30_000): Pr
       res.on("end", () => {
         const body = Buffer.concat(chunks);
         const status = res.statusCode ?? 0;
-        resolve({ ok: status >= 200 && status < 300, status, body, text: () => body.toString("utf-8"), json: () => JSON.parse(body.toString("utf-8")) });
+        resolve({ ok: status >= 200 && status < 300, status, headers: res.headers, body, text: () => body.toString("utf-8"), json: () => JSON.parse(body.toString("utf-8")) });
       });
       res.on("error", reject);
     });
@@ -50,12 +52,15 @@ export function httpx(url: string, init: HttpxInit = {}, timeoutMs = 30_000): Pr
   });
 }
 
-/** multipart/form-data body with one file field and some text fields. */
-export function multipart(fields: Record<string, string>, file: { name: string; filename: string; type: string; data: Buffer }): { body: Buffer; contentType: string } {
+/** multipart/form-data body with some text fields and, optionally, one file field. */
+export function multipart(fields: Record<string, string>, file?: { name: string; filename: string; type: string; data: Buffer }): { body: Buffer; contentType: string } {
   const boundary = `----vg${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
   const parts: Buffer[] = [];
   for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
-  parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${file.name}"; filename="${file.filename}"\r\nContent-Type: ${file.type}\r\n\r\n`));
-  parts.push(file.data, Buffer.from(`\r\n--${boundary}--\r\n`));
+  if (file) {
+    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${file.name}"; filename="${file.filename}"\r\nContent-Type: ${file.type}\r\n\r\n`));
+    parts.push(file.data, Buffer.from("\r\n"));
+  }
+  parts.push(Buffer.from(`--${boundary}--\r\n`));
   return { body: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
 }

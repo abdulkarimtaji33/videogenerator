@@ -32,6 +32,26 @@ const POOLS: Record<LanguageId, Pool> = {
 
 export const isLanguage = (v: unknown): v is LanguageId => LANGUAGE_IDS.includes(v as LanguageId);
 
+/** The Microsoft (Edge) voices of a language, with their gender, for the Voices module. Each voice appears once. */
+export function listEdgeVoices(lang: LanguageId): { id: string; gender: "male" | "female"; slot: string }[] {
+  const p = POOLS[lang];
+  const out: { id: string; gender: "male" | "female"; slot: string }[] = [];
+  const seen = new Set<string>();
+  p.male.forEach((id, i) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push({ id, gender: "male", slot: id === p.narrator ? "narrator" : `male-${i}` });
+    }
+  });
+  p.female.forEach((id, i) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push({ id, gender: "female", slot: `female-${i}` });
+    }
+  });
+  return out;
+}
+
 export function narratorVoice(lang: LanguageId): string {
   if (lang === "en") return process.env.EDGE_VOICE || POOLS.en.narrator;
   return POOLS[lang].narrator;

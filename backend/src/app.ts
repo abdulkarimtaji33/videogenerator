@@ -9,6 +9,7 @@ import { projectsRouter } from "./routes/projects";
 import { shortsRouter } from "./routes/shorts";
 import { systemRouter } from "./routes/system";
 import { topicsRouter } from "./routes/topics";
+import { voicesRouter } from "./routes/voices";
 import { projectPublishRouter, youtubeRouter } from "./routes/youtube";
 
 export function createApp(): express.Express {
@@ -17,7 +18,9 @@ export function createApp(): express.Express {
   // No auth/cookies/session anywhere in this API (local use only), so reflecting any origin is harmless
   // and removes CORS as a source of "can't reach the backend" errors.
   app.use(cors({ origin: true }));
-  app.use(express.json({ limit: "2mb" }));
+  const smallJson = express.json({ limit: "2mb" });
+  // Voice cloning uploads a reference recording (base64), so that one route has its own, larger limit (see routes/voices.ts).
+  app.use((req, res, next) => (req.path === "/api/voices/clone" ? next() : smallJson(req, res, next)));
 
   app.get("/health", (_req, res) => res.json({ ok: true }));
   // The channel pipeline routes must come first so /import and /review-inbox win over the original GET /:id.
@@ -29,6 +32,7 @@ export function createApp(): express.Express {
   app.use("/api/channels", channelsRouter);
   app.use("/api/topics", topicsRouter);
   app.use("/api/system", systemRouter);
+  app.use("/api/voices", voicesRouter);
   app.use("/api/youtube", youtubeRouter);
   // Finished videos, frames and clips. Only the shorts folder is exposed (never logs or secrets).
   app.use("/api/media/shorts", express.static(path.join(process.cwd(), "storage", "shorts")));

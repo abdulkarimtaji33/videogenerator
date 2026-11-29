@@ -16,6 +16,8 @@ export interface VoiceSettings {
   voicestudioModel: string;
   /** VoiceStudio voice id per slot: "narrator", "male-0", "female-0", ... or a role ("male", "female"). Missing = "default". */
   voices: Record<string, string>;
+  /** Per-language generation settings used for videos (the Voices module's "Cast" section): speed multiplier, guidance, steps. */
+  generation: Record<string, { speed?: number; guidance?: number; steps?: number }>;
 }
 
 const file = () => process.env.VOICE_SETTINGS_FILE || path.join(process.cwd(), "storage", "voice-settings.json");
@@ -23,14 +25,14 @@ const file = () => process.env.VOICE_SETTINGS_FILE || path.join(process.cwd(), "
 const defaults = (): VoiceSettings => {
   const url = (process.env.VOICESTUDIO_URL || "").replace(/\/$/, "");
   const wanted = process.env.VOICE_PROVIDER === "edge" || process.env.VOICE_PROVIDER === "voicestudio" ? (process.env.VOICE_PROVIDER as VoiceProviderId) : undefined;
-  return { provider: wanted ?? (url ? "voicestudio" : "edge"), voicestudioUrl: url, voicestudioModel: process.env.VOICESTUDIO_MODEL || "eleven_multilingual_v2", voices: {} };
+  return { provider: wanted ?? (url ? "voicestudio" : "edge"), voicestudioUrl: url, voicestudioModel: process.env.VOICESTUDIO_MODEL || "eleven_multilingual_v2", voices: {}, generation: {} };
 };
 
 export function readVoiceSettings(): VoiceSettings {
   const d = defaults();
   try {
     const saved = JSON.parse(fs.readFileSync(file(), "utf-8"));
-    return { ...d, ...saved, voices: { ...d.voices, ...(saved.voices ?? {}) } };
+    return { ...d, ...saved, voices: { ...d.voices, ...(saved.voices ?? {}) }, generation: { ...d.generation, ...(saved.generation ?? {}) } };
   } catch {
     return d;
   }

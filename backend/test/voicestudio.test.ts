@@ -1,7 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { speechSpan, voiceIdFor } from "../src/providers/voicestudio";
 import { narratorVoice, voiceFor, voiceSlot } from "../src/providers/voices";
 import { defaultTtsProvider } from "../src/providers";
@@ -27,6 +27,15 @@ describe("voice slots (which VoiceStudio voice a speaker gets)", () => {
     expect(voiceSlot(voiceFor("ur", "a", cast)).slot).toBe("female-0");
     expect(voiceSlot(voiceFor("ur", "b", cast)).slot).toBe("male-0");
     expect(voiceSlot(voiceFor("ur", "narrator", cast)).slot).toBe("narrator");
+  });
+
+  it("looks up '<language>:<slot>' first, so each language has its own cast", () => {
+    const v = { "hi:narrator": "hi-nar", narrator: "any-nar", "hi:female": "hi-fem", female: "any-fem", "ur:narrator": "ur-nar" };
+    expect(voiceIdFor("hi-IN-MadhurNeural", v)).toBe("hi-nar");
+    expect(voiceIdFor("ur-PK-AsadNeural", v)).toBe("ur-nar");
+    expect(voiceIdFor("en-US-AndrewMultilingualNeural", v)).toBe("any-nar"); // no English entry: the plain slot
+    expect(voiceIdFor("hi-IN-SwaraNeural", v)).toBe("hi-fem"); // no hi:female-0: the language's role
+    expect(voiceIdFor("ur-PK-UzmaNeural", v)).toBe("any-fem"); // no ur:female: the plain role
   });
 
   it("picks the slot's voice, else the role's, else the engine's default voice", () => {
@@ -94,4 +103,62 @@ describe("finding the speech inside a recording (real audio, real ffmpeg)", () =
     expect(s.start).toBeLessThan(0.1);
     expect(s.end).toBeGreaterThan(1.9);
   }, 60000);
+});
+
+// Failure replies a real VoiceStudio cannot be made to give on demand (a licence gate, a server error): a tiny local server stands in for
+// those cases only. The success path (real audio) is checked by hand against the live Colab server.
+describe("speech synthesis failures", () => {
+  let server: import("http").Server;
+  let url = "";
+  const hits: string[] = [];
+  let elevenStatus = 403;
+  let generateStatus = 500;
+  beforeAll(async () => {
+    const http = await import("http");
+    server = http.createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      req.resume();
+      if (req.url === "/health") return res.end('{"status":"ok"}');
+      const status = req.url === "/generate" ? generateStatus : req.url?.startsWith("/elevenlabs/") ? elevenStatus : 404;
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: { code: status === 403 ? "model_licence_required" : "failed" } }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    url = `http://127.0.0.1:${(server.address() as any).port}`;
+  });
+  afterAll(() => server.close());
+
+  beforeEach(() => {
+    process.env.VOICE_SETTINGS_FILE = path.join(dir, `f-${Math.random().toString(36).slice(2)}.json`);
+    hits.length = 0;
+  });
+
+  const req = (file: string) => ({ text: "नमस्ते", outFile: path.join(dir, file), voice: "hi-IN-MadhurNeural", model: "", instructions: "", speed: 1 });
+
+  it("uses the standard (ElevenLabs-style) route by default and reports a licence gate as it is, never touching /generate", async () => {
+    const { synthesizeVoiceStudio } = await import("../src/providers/voicestudio");
+    writeVoiceSettings({ provider: "voicestudio", voicestudioUrl: url });
+    elevenStatus = 403;
+    await expect(synthesizeVoiceStudio(req("gate.mp3"))).rejects.toMatchObject({ status: 403 });
+    expect(hits.some((h) => h.includes("/generate"))).toBe(false);
+    expect(hits.some((h) => h.includes("/elevenlabs/v1/text-to-speech"))).toBe(true);
+  });
+
+  it("uses the native /generate route only when guidance or steps were set for the language, and falls back to the standard route when it fails", async () => {
+    const { synthesizeVoiceStudio } = await import("../src/providers/voicestudio");
+    writeVoiceSettings({ provider: "voicestudio", voicestudioUrl: url, generation: { hi: { guidance: 3 } } });
+    elevenStatus = 404;
+    generateStatus = 500;
+    await expect(synthesizeVoiceStudio(req("fallback.mp3"))).rejects.toMatchObject({ status: 404 });
+    expect(hits.some((h) => h.includes("/generate"))).toBe(true);
+    expect(hits.some((h) => h.includes("/elevenlabs/v1/text-to-speech"))).toBe(true);
+  }, 30000);
+
+  it("a licence gate on the native route is reported as it is, without trying the other route", async () => {
+    const { synthesizeVoiceStudio } = await import("../src/providers/voicestudio");
+    writeVoiceSettings({ provider: "voicestudio", voicestudioUrl: url, generation: { hi: { steps: 24 } } });
+    generateStatus = 403;
+    await expect(synthesizeVoiceStudio(req("gate2.mp3"))).rejects.toMatchObject({ status: 403 });
+    expect(hits.some((h) => h.includes("/elevenlabs/"))).toBe(false);
+  });
 });

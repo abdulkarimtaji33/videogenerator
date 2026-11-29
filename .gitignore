@@ -3,3 +3,4 @@ node_modules/
 .env.local
 *.log
 backend/storage/voice-test/
+backend/storage/voice-lab/
