@@ -275,6 +275,7 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
         continue;
       }
       await setStage(projectId, `clip ${shot.shot_number} of ${shots.length}`);
+      let clipPct = 0;
       // Two kinds of waiting, neither fails the video: a network blink (waits and tries again by itself) and something only the owner can fix
       // (Flow signed out, the Flow window open, no credits): a "Needs you" card is shown and the clip is tried again every few minutes.
       await withOwnerWait(
@@ -282,8 +283,11 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
           retryTransient(
             () =>
               runShotVideo(projectId, shot.id, (m) => {
+                // Flow's own percentage is the render; the phases around it (opening, upload, download) keep the last value, so the bar never steps back.
                 const pct = m.match(/(\d{1,3})\s*%/);
-                tr.tick("clips", i, { pct: pct ? Number(pct[1]) / 100 : undefined, note: `clip ${shot.shot_number} of ${shots.length}: ${m}` });
+                if (pct) clipPct = Math.min(0.9, Number(pct[1]) / 100 * 0.9);
+                else if (/Downloading/i.test(m)) clipPct = Math.max(clipPct, 0.9);
+                tr.tick("clips", i, { pct: clipPct, note: `clip ${shot.shot_number} of ${shots.length}: ${m}` });
               }),
             (attempt, waitS, err) => {
               logger.warn("clip step hit a network error; waiting before trying again", { projectId, shot: shot.shot_number, attempt, waitS, error: String((err as Error)?.message ?? err).slice(0, 160) });

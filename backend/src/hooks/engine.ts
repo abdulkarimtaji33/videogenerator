@@ -125,7 +125,7 @@ function userPrompt(ctx: HookContext): string {
     `Topic: ${ctx.topic}`,
     ctx.niche ? `Niche: ${ctx.niche}` : "",
     // A character story is not an explainer: its hook is the FIRST LINE OF THE STORY, not a teaser aimed at the viewer.
-    isStoryNiche(ctx) ? "This is a character STORY. The hook line must be the first line of the story, said inside the story's world: a plain statement about what is happening or what is strange (for example 'The lantern on the market stall started whispering.'). Never a question and never a line addressed to the viewer ('Do you want...', 'Why does...', 'Have you ever...', 'Imagine...')." : "",
+    isStoryNiche(ctx) ? "This is a character STORY. The hook line must be the first line of the story, said inside the story's world: a plain statement about what is happening or what is strange (for example 'The lantern on the market stall started whispering.'). Never a question and never a line addressed to the viewer ('Do you want...', 'Why does...', 'Have you ever...', 'Imagine...'). Never reveal the twist or the ending in the hook. The hook visual is the story's FIRST moment with the main character(s) on screen and doing the first thing the idea says they do (for example the girl and her grandfather spotting the lantern at the stall): a named character, in motion, in the place of the story. Never an empty shot of an object or a place." : "",
     ctx.title ? `Working title (the hook must deliver this promise): ${ctx.title}` : "",
     `Language: ${ctx.language || "English"}`,
     ctx.facts?.length ? `Verified facts you may use:\n${ctx.facts.map((f) => `- ${f}`).join("\n")}` : "No facts are verified; do not state any specific number you are not sure of.",
