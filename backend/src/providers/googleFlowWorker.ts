@@ -295,49 +295,70 @@ async function useSidePanel(page: Page): Promise<void> {
   }
 }
 
+/** Flow's upload of a first frame can stall (seen: a tile stuck at 99% for minutes): each attempt gives up after UPLOAD_WAIT_MS, reloads the page and uploads again. */
+const UPLOAD_WAIT_MS = Number(process.env.FLOW_UPLOAD_WAIT_SECONDS || 100) * 1000;
+
 async function attachStartFrame(page: Page, file: string, aspect: "9:16" | "16:9", outDir: string): Promise<void> {
   if (!fs.existsSync(file)) throw new Error(`Start frame not found: ${file}`);
   // Flow pads a first frame whose shape differs from the video with black bars (the app's 2:3 images became 720x1080 inside a 720x1280
   // clip, 100 px of black above and below), so the frame is cropped to exactly the video's shape first, like the Veoframe worker does.
   const fitted = await fitStartFrame(file, aspect, outDir);
-  // Uploaded files are listed in the picker by file name, and every project has a shot-1.png, so upload a copy under a unique name.
-  const uniq = `sc${Date.now()}${path.extname(fitted) || ".png"}`;
-  const copy = path.join(os.tmpdir(), uniq);
-  fs.copyFileSync(fitted, copy);
-  try {
-    const picker = page.getByRole("textbox", { name: /search assets/i }).or(page.getByPlaceholder(/search assets/i));
-    const openPicker = async () => {
-      if (!(await picker.first().isVisible().catch(() => false))) {
-        await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 10_000 });
-        await picker.first().waitFor({ state: "visible", timeout: 10_000 });
-      }
-    };
-    await openPicker();
-    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), page.getByText("Upload media").first().click({ timeout: 10_000 })]);
-    await chooser.setFiles(copy);
-    // The image appears in the picker's list under its unique name. Select it ONCE (selecting again, or typing in the search box again,
-    // restarts its preview and turns "Add to prompt" off again), then wait for that button to become enabled and press it.
-    await openPicker();
-    await picker.first().fill(uniq);
-    const item = page.getByText(uniq, { exact: false }).first();
-    await item.waitFor({ state: "visible", timeout: 120_000 });
-    await item.click({ timeout: 10_000 });
-    const add = page.getByRole("button", { name: /add to prompt/i });
-    const t0 = Date.now();
-    for (;;) {
-      if ((await add.isVisible().catch(() => false)) && (await add.isEnabled().catch(() => false))) {
-        // The picker can be taller than the browser window, which leaves this button below the visible area where a normal click
-        // is refused, so the click is made on the page element itself.
-        await add.evaluate((el) => (el as HTMLElement).click());
-        break;
-      }
-      if (Date.now() - t0 > 180_000) throw new Error("The first-frame image was not ready to add in Flow's picker after 3 minutes.");
-      await sleep(500);
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    // Uploaded files are listed in the picker by file name, and every project has a shot-1.png, so upload a copy under a unique name.
+    const uniq = `sc${Date.now()}${path.extname(fitted) || ".png"}`;
+    const copy = path.join(os.tmpdir(), uniq);
+    fs.copyFileSync(fitted, copy);
+    try {
+      await attachOnce(page, copy, uniq);
+      return;
+    } catch (e) {
+      lastError = e;
+      logger.warn("flow first-frame upload did not finish; reloading and uploading again", { attempt, error: e instanceof Error ? e.message.slice(0, 160) : String(e) });
+      if (attempt === 3) break;
+      await page.keyboard.press("Escape").catch(() => undefined);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await promptBox(page).waitFor({ state: "visible", timeout: 60_000 });
+      await useSidePanel(page);
+      await newSession(page);
+    } finally {
+      fs.rmSync(copy, { force: true });
     }
-    await page.waitForTimeout(800);
-  } finally {
-    fs.rmSync(copy, { force: true });
   }
+  throw lastError instanceof Error ? lastError : new Error("The first-frame image could not be uploaded to Flow.");
+}
+
+async function attachOnce(page: Page, copy: string, uniq: string): Promise<void> {
+  const picker = page.getByRole("textbox", { name: /search assets/i }).or(page.getByPlaceholder(/search assets/i));
+  const openPicker = async () => {
+    if (!(await picker.first().isVisible().catch(() => false))) {
+      await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 10_000 });
+      await picker.first().waitFor({ state: "visible", timeout: 10_000 });
+    }
+  };
+  await openPicker();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), page.getByText("Upload media").first().click({ timeout: 10_000 })]);
+  await chooser.setFiles(copy);
+  // The image appears in the picker's list under its unique name. Select it ONCE (selecting again, or typing in the search box again,
+  // restarts its preview and turns "Add to prompt" off again), then wait for that button to become enabled and press it.
+  const t0 = Date.now();
+  await openPicker();
+  await picker.first().fill(uniq);
+  const item = page.getByText(uniq, { exact: false }).first();
+  await item.waitFor({ state: "visible", timeout: UPLOAD_WAIT_MS });
+  await item.click({ timeout: 10_000 });
+  const add = page.getByRole("button", { name: /add to prompt/i });
+  for (;;) {
+    if ((await add.isVisible().catch(() => false)) && (await add.isEnabled().catch(() => false))) {
+      // The picker can be taller than the browser window, which leaves this button below the visible area where a normal click
+      // is refused, so the click is made on the page element itself.
+      await add.evaluate((el) => (el as HTMLElement).click());
+      break;
+    }
+    if (Date.now() - t0 > UPLOAD_WAIT_MS) throw new Error(`The first-frame image was not ready to add in Flow's picker after ${Math.round(UPLOAD_WAIT_MS / 1000)} s.`);
+    await sleep(500);
+  }
+  await page.waitForTimeout(800);
 }
 
 function agentPrompt(req: FlowRequest): string {
@@ -399,19 +420,33 @@ async function waitUntilReady(page: Page, onStatus?: (m: string) => void): Promi
 async function downloadClip(page: Page, outFile: string): Promise<void> {
   await tiles(page).first().click({ timeout: 10_000 });
   await page.waitForURL(/\/edit\//, { timeout: 30_000 });
-  await page.getByRole("button", { name: "Download media" }).click({ timeout: 15_000 });
+  const editUrl = page.url();
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
-  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), page.getByText("720p", { exact: false }).first().click({ timeout: 10_000 })]);
-  // Saved under a temporary name and moved into place only when it really plays.
-  const tmp = `${outFile}.part`;
-  fs.rmSync(tmp, { force: true });
-  await download.saveAs(tmp);
-  const size = fs.statSync(tmp).size;
-  if (size < 50_000 || !(await isPlayableVideo(tmp))) {
-    fs.rmSync(tmp, { force: true });
-    throw new Error(`The Flow download looks incomplete (${size} bytes, not a playable video).`);
+  // The clip already exists (and was paid for): when the download does not start (seen once: no download event in 120 s) ask again on a reloaded
+  // page; never make a new clip because of it (the clip-level retry skips errors from this step).
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await page.getByRole("button", { name: "Download media" }).click({ timeout: 15_000 });
+      const [download] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), page.getByText("720p", { exact: false }).first().click({ timeout: 10_000 })]);
+      // Saved under a temporary name and moved into place only when it really plays.
+      const tmp = `${outFile}.part`;
+      fs.rmSync(tmp, { force: true });
+      await download.saveAs(tmp);
+      const size = fs.statSync(tmp).size;
+      if (size < 50_000 || !(await isPlayableVideo(tmp))) {
+        fs.rmSync(tmp, { force: true });
+        throw new Error(`The Flow download looks incomplete (${size} bytes, not a playable video).`);
+      }
+      fs.renameSync(tmp, outFile);
+      return;
+    } catch (e) {
+      if (attempt >= 4) throw new Error(`Flow's download failed 4 times (the clip itself exists in the Flow project): ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+      logger.warn("flow download did not start; reloading the clip page and asking again", { attempt });
+      await page.keyboard.press("Escape").catch(() => undefined);
+      await page.goto(editUrl, { waitUntil: "domcontentloaded" });
+      await sleep(4000);
+    }
   }
-  fs.renameSync(tmp, outFile);
 }
 
 async function runOne(req: FlowRequest): Promise<{ file: string }> {
@@ -442,9 +477,9 @@ async function runOne(req: FlowRequest): Promise<{ file: string }> {
 }
 
 /** Errors that retrying cannot fix (and that must not spend more credits): signed out, profile busy, refusals, no credits. */
-const FINAL_ERROR = /signed out|profile is already open|did not start the video: "|not enough credits|out of credits|violat|polic/i;
+const FINAL_ERROR = /signed out|profile is already open|Flow's download failed|did not start the video: "|not enough credits|out of credits|violat|polic/i;
 /** Errors that come from a moment's trouble (the page, the network, a stalled render): one fresh attempt is worth it. */
-const TRANSIENT_ERROR = /did not start a video|progress has not moved|download looks incomplete|did not appear in Flow|Timeout|Target (page|closed)|net::|Navigation|ERR_/i;
+const TRANSIENT_ERROR = /did not start a video|progress has not moved|download looks incomplete|did not appear in Flow|not ready to add in Flow|Timeout|Target (page|closed)|net::|Navigation|ERR_/i;
 
 /** Makes one clip on Google Flow. Calls are serialized: one clip at a time in the browser. A temporary failure is retried on a fresh browser
  * (FLOW_CLIP_RETRIES, default 1: Flow does not charge for a failed generation, but a stalled one may already have been charged). */

@@ -229,9 +229,9 @@ Write-State $state
 Say ("voice: {0} | flux: {1} | units {2} (rate {3}/h)" -f $(if ($pv.healthy) { "OK" } else { "NOT healthy" }), $(if ($NoImages) { "not requested" } elseif ($fluxOk) { "OK" } else { "NOT healthy" }), $u2.Balance, $u2.Rate)
 
 if ($StopAfterMinutes -gt 0) {
-  $self = $MyInvocation.MyCommand.Path
-  Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Start-Sleep -Seconds $($StopAfterMinutes * 60); & '$self' -Stop"
-  Say "safety net: the runtime will be released in $StopAfterMinutes minutes"
+  # Keeps the runtime busy (an idle one is dropped by Colab within about an hour) and releases it when the time is up.
+  Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "gpu-keepalive.ps1"), "-Minutes", $StopAfterMinutes
+  Say "keep-alive and safety net: the runtime is kept busy and released in $StopAfterMinutes minutes"
 }
 if (-not $pv.healthy -or (-not $NoImages -and -not $fluxOk)) {
   if (-not $NoImages -and -not $fluxOk) { Say "FLUX is NOT available this session (its tunnel could not be opened). Voice works. Run this script again, or try -Gpu L4 / another time; images need FLUX." }
