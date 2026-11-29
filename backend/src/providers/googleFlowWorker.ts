@@ -529,6 +529,17 @@ const TRANSIENT_ERROR = /did not start a video|progress has not moved|download l
  * (FLOW_CLIP_RETRIES, default 1: Flow does not charge for a failed generation, but a stalled one may already have been charged). */
 export function generateOnFlow(req: FlowRequest): Promise<{ file: string }> {
   const run = chain.then(async () => {
+    // Every generation costs credits: a clip file for this very shot that was made a moment ago and plays is returned instead of making it again
+    // (two overlapping jobs once made shots 5 and 6 twice). To redo a clip on purpose, delete its file first (or set FLOW_REUSE_MINUTES=0).
+    const reuseMs = Number(process.env.FLOW_REUSE_MINUTES ?? 30) * 60_000;
+    try {
+      if (reuseMs > 0 && fs.existsSync(req.outFile) && Date.now() - fs.statSync(req.outFile).mtimeMs < reuseMs && (await isPlayableVideo(req.outFile))) {
+        logger.warn("flow clip already made a moment ago: reusing it, no new generation", { file: req.outFile });
+        return { file: req.outFile };
+      }
+    } catch {
+      /* fall through to a normal run */
+    }
     const retries = Number(process.env.FLOW_CLIP_RETRIES ?? 1);
     for (let attempt = 0; ; attempt++) {
       try {
