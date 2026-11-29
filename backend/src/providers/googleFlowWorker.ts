@@ -25,6 +25,7 @@ import path from "path";
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import { logger } from "../log";
 import { isPlayableVideo } from "../shorts/ffmpeg";
+import { fitStartFrame } from "./veoframeWorker";
 
 const HOME = "https://flow.google.com/";
 export const FLOW_PROFILE_DIR = path.join(process.cwd(), "storage", "browser-profile", "google-flow");
@@ -175,12 +176,15 @@ async function useSidePanel(page: Page): Promise<void> {
   }
 }
 
-async function attachStartFrame(page: Page, file: string): Promise<void> {
+async function attachStartFrame(page: Page, file: string, aspect: "9:16" | "16:9", outDir: string): Promise<void> {
   if (!fs.existsSync(file)) throw new Error(`Start frame not found: ${file}`);
+  // Flow pads a first frame whose shape differs from the video with black bars (the app's 2:3 images became 720x1080 inside a 720x1280
+  // clip, 100 px of black above and below), so the frame is cropped to exactly the video's shape first, like the Veoframe worker does.
+  const fitted = await fitStartFrame(file, aspect, outDir);
   // Uploaded files are listed in the picker by file name, and every project has a shot-1.png, so upload a copy under a unique name.
-  const uniq = `sc${Date.now()}${path.extname(file) || ".png"}`;
+  const uniq = `sc${Date.now()}${path.extname(fitted) || ".png"}`;
   const copy = path.join(os.tmpdir(), uniq);
-  fs.copyFileSync(file, copy);
+  fs.copyFileSync(fitted, copy);
   try {
     const picker = page.getByRole("textbox", { name: /search assets/i }).or(page.getByPlaceholder(/search assets/i));
     const openPicker = async () => {
@@ -298,7 +302,7 @@ async function runOne(req: FlowRequest): Promise<{ file: string }> {
     req.onStatus?.("Opening Google Flow...");
     await openProject(page, req);
     await newSession(page);
-    if (req.startFrame) await attachStartFrame(page, req.startFrame);
+    if (req.startFrame) await attachStartFrame(page, req.startFrame, req.aspect, path.dirname(req.outFile));
     const before = await tiles(page).count();
     await submit(page, req, before, req.onStatus);
     logger.info("flow started", { aspect: req.aspect, startFrame: Boolean(req.startFrame) });

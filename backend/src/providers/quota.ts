@@ -9,7 +9,9 @@ export interface QuotaDef {
 
 /** Defaults; override in the settings table under 'quotas'. Flow figures are from Flow's own pricing guide (free tier: 50 credits/day). */
 export const DEFAULT_QUOTAS: Record<string, QuotaDef> = {
-  "google-flow": { unit: "credits", perDay: 50 },
+  // 50 is the free tier. With Google AI Plus the account holds a monthly pool (180 credits were left on 2026-11-29): set FLOW_CREDITS_PER_DAY
+  // in .env to what you are willing to spend in a day; Flow itself refuses once the real balance is gone.
+  "google-flow": { unit: "credits", perDay: Number(process.env.FLOW_CREDITS_PER_DAY || 50) },
   // Veoframe's own Overview page (read 2026-11-21): Weekly Pro = 150 HD video generations and 200 images a day,
   // up to 10 renders at once, resetting at midnight. (Its landing page says 120 + 30; the account page is used.)
   veoframe: { unit: "clips", perDay: 150 },

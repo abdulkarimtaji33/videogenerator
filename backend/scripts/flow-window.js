@@ -10,6 +10,7 @@ const { chromium } = require("playwright-core");
     channel: "chrome",
     headless: false,
     viewport: null,
+    chromiumSandbox: true, // without this Playwright adds --no-sandbox and Chrome shows a warning bar
     // Playwright starts Chrome with extensions switched off ("--disable-extensions"); allow them here so an extension (Claude in Chrome)
     // can be installed into this profile.
     ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
