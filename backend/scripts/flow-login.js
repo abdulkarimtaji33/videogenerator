@@ -13,7 +13,7 @@ const PROFILE = path.join(__dirname, "..", "storage", "browser-profile", "google
     headless: false,
     viewport: { width: 1200, height: 850 },
     // Google refuses sign-in in browsers that announce they are automated.
-    ignoreDefaultArgs: ["--enable-automation"],
+    ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
     args: ["--disable-blink-features=AutomationControlled"],
   });
   const page = ctx.pages()[0] || (await ctx.newPage());

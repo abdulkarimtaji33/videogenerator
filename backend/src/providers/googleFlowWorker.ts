@@ -20,6 +20,7 @@
 // stops moving for STALL_MS (clips take anywhere from seconds to many minutes).
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import { logger } from "../log";
@@ -68,7 +69,9 @@ async function getContext(): Promise<BrowserContext> {
         viewport: { width: 1500, height: 900 },
         acceptDownloads: true,
         chromiumSandbox: true,
-        ignoreDefaultArgs: ["--enable-automation"],
+        // Playwright normally adds "--disable-extensions", which would switch off an extension installed in this profile (Claude in
+        // Chrome, so a person can look over the worker's shoulder). Keep extensions on.
+        ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
         args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
       });
       ctx.on("close", () => {
@@ -120,9 +123,10 @@ async function openProject(page: Page, req: FlowRequest): Promise<void> {
   if (saved.url) {
     await page.goto(saved.url, { waitUntil: "domcontentloaded" });
     if (!onFlow(page)) throw new FlowSignedOutError();
-    const box = page.getByRole("textbox", { name: "What do you want to create?" });
+    const box = promptBox(page);
     if (await box.waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false)) {
       await dismissDialogs(page);
+      await useSidePanel(page);
       return;
     }
   }
@@ -131,7 +135,8 @@ async function openProject(page: Page, req: FlowRequest): Promise<void> {
   await page.getByText("New project", { exact: false }).first().click({ timeout: 30_000 });
   await page.waitForURL(/\/project\//, { timeout: 30_000 });
   await dismissDialogs(page);
-  await page.getByRole("textbox", { name: "What do you want to create?" }).waitFor({ state: "visible", timeout: 30_000 });
+  await promptBox(page).waitFor({ state: "visible", timeout: 30_000 });
+  await useSidePanel(page);
   await setVideoDefaults(page, req);
   fs.mkdirSync(path.dirname(PROJECT_FILE), { recursive: true });
   fs.writeFileSync(PROJECT_FILE, JSON.stringify({ url: page.url(), model: req.model || "Veo 3.1 - Lite", createdAt: new Date().toISOString() }, null, 2));
@@ -152,19 +157,64 @@ async function newSession(page: Page): Promise<void> {
   // Each clip gets a fresh agent session, so earlier requests in the chat cannot be repeated by mistake.
   await page.getByRole("button", { name: "Open session history" }).click({ timeout: 10_000 });
   await page.getByText("Create new session").click({ timeout: 10_000 });
-  await page.getByRole("textbox", { name: "What do you want to create?" }).waitFor({ state: "visible", timeout: 15_000 });
+  await promptBox(page).waitFor({ state: "visible", timeout: 15_000 });
 }
 
-const tiles = (page: Page): Locator => page.locator("flow-grid-tile-container");
+// Only VIDEO tiles count: an uploaded first-frame image also gets a tile (with its own percentage while it uploads).
+const tiles = (page: Page): Locator => page.locator("flow-grid-tile-container:has(flow-video-tile)");
+const anyTiles = (page: Page): Locator => page.locator("flow-grid-tile-container");
+/** The prompt box is called "What do you want to create?" in the side panel and "What's next?" in the bottom bar. */
+const promptBox = (page: Page): Locator => page.getByRole("textbox", { name: /what do you want to create\?|what.s next\?/i });
+
+/** The page can show the agent as a bottom bar ("Use side panel" button) or as a side panel; the steps here use the side panel. */
+async function useSidePanel(page: Page): Promise<void> {
+  const open = page.getByRole("button", { name: "Use side panel" });
+  if (await open.isVisible().catch(() => false)) {
+    await open.click({ timeout: 5000 }).catch(() => undefined);
+    await page.waitForTimeout(1200);
+  }
+}
 
 async function attachStartFrame(page: Page, file: string): Promise<void> {
   if (!fs.existsSync(file)) throw new Error(`Start frame not found: ${file}`);
-  await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 10_000 });
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), page.getByText("Upload media").first().click({ timeout: 10_000 })]);
-  await chooser.setFiles(file);
-  // The picker closes and a thumbnail chip appears in the prompt box; give the upload time to finish.
-  await page.waitForTimeout(4000);
-  await page.keyboard.press("Escape").catch(() => undefined);
+  // Uploaded files are listed in the picker by file name, and every project has a shot-1.png, so upload a copy under a unique name.
+  const uniq = `sc${Date.now()}${path.extname(file) || ".png"}`;
+  const copy = path.join(os.tmpdir(), uniq);
+  fs.copyFileSync(file, copy);
+  try {
+    const picker = page.getByRole("textbox", { name: /search assets/i }).or(page.getByPlaceholder(/search assets/i));
+    const openPicker = async () => {
+      if (!(await picker.first().isVisible().catch(() => false))) {
+        await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 10_000 });
+        await picker.first().waitFor({ state: "visible", timeout: 10_000 });
+      }
+    };
+    await openPicker();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), page.getByText("Upload media").first().click({ timeout: 10_000 })]);
+    await chooser.setFiles(copy);
+    // The image appears in the picker's list under its unique name. Select it ONCE (selecting again, or typing in the search box again,
+    // restarts its preview and turns "Add to prompt" off again), then wait for that button to become enabled and press it.
+    await openPicker();
+    await picker.first().fill(uniq);
+    const item = page.getByText(uniq, { exact: false }).first();
+    await item.waitFor({ state: "visible", timeout: 120_000 });
+    await item.click({ timeout: 10_000 });
+    const add = page.getByRole("button", { name: /add to prompt/i });
+    const t0 = Date.now();
+    for (;;) {
+      if ((await add.isVisible().catch(() => false)) && (await add.isEnabled().catch(() => false))) {
+        // The picker can be taller than the browser window, which leaves this button below the visible area where a normal click
+        // is refused, so the click is made on the page element itself.
+        await add.evaluate((el) => (el as HTMLElement).click());
+        break;
+      }
+      if (Date.now() - t0 > 180_000) throw new Error("The first-frame image was not ready to add in Flow's picker after 3 minutes.");
+      await sleep(500);
+    }
+    await page.waitForTimeout(800);
+  } finally {
+    fs.rmSync(copy, { force: true });
+  }
 }
 
 function agentPrompt(req: FlowRequest): string {
@@ -175,7 +225,7 @@ function agentPrompt(req: FlowRequest): string {
 
 /** Sends the prompt, approves the cost question if it appears, and returns once a NEW tile exists. */
 async function submit(page: Page, req: FlowRequest, before: number, onStatus?: (m: string) => void): Promise<void> {
-  const box = page.getByRole("textbox", { name: "What do you want to create?" });
+  const box = promptBox(page);
   await box.click({ timeout: 10_000 });
   await box.fill(agentPrompt(req));
   await page.getByRole("button", { name: "Start generation" }).click({ timeout: 10_000 });
@@ -248,8 +298,8 @@ async function runOne(req: FlowRequest): Promise<{ file: string }> {
     req.onStatus?.("Opening Google Flow...");
     await openProject(page, req);
     await newSession(page);
-    const before = await tiles(page).count();
     if (req.startFrame) await attachStartFrame(page, req.startFrame);
+    const before = await tiles(page).count();
     await submit(page, req, before, req.onStatus);
     logger.info("flow started", { aspect: req.aspect, startFrame: Boolean(req.startFrame) });
     await waitUntilReady(page, req.onStatus);
