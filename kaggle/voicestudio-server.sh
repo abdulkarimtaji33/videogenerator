@@ -97,7 +97,8 @@ try_tunnel() { # try_tunnel <provider>: sets URL and returns 0 when the provider
     pinggy)
       command -v ssh >/dev/null || return 1
       nohup ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R0:127.0.0.1:$PORT a.pinggy.io > "$W/tunnel.log" 2>&1 & TPID=$!
-      pat='https://[A-Za-z0-9.-]*pinggy[A-Za-z0-9.-]*'; wait_s=40 ;;
+      # Pinggy prints its own dashboard link too (https://dashboard.pinggy.io): only the tunnel's own address counts
+      pat='https://[A-Za-z0-9-]*\.free\.pinggy\.net\|https://[A-Za-z0-9-]*\.run\.pinggy-free\.link\|https://[A-Za-z0-9-]*\.pinggy\.link'; wait_s=40 ;;
     localhostrun)
       command -v ssh >/dev/null || return 1
       nohup ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R 80:127.0.0.1:$PORT nokey@localhost.run > "$W/tunnel.log" 2>&1 & TPID=$!
