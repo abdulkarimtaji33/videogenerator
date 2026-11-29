@@ -154,11 +154,18 @@ function Launch([string[]]$which, [bool]$relaunch) {
   if ($m.Success) { Say "GPU: $($m.Groups[1].Value.Trim())" }
 }
 function Poll([string[]]$which, [int]$wait) {
-  $hdr = "NEED = [" + (($which | ForEach-Object { "'$_'" }) -join ", ") + "]`nWAIT = $wait"
-  $o = Run-OnRuntime $hdr (Join-Path $root "kaggle\colab-poll.py") "colab-poll-run.py" ($wait + 60)
-  $get = { param($label) [regex]::Match($o, "$label\s*:\s*(\S+)").Groups[1].Value }
+  # Short polls of 45 s each (a long silent `colab exec` was the thing whose link to the runtime kept dropping); the overall wait is the sum.
+  $t0 = Get-Date
+  $o = ""
+  do {
+    $hdr = "NEED = [" + (($which | ForEach-Object { "'$_'" }) -join ", ") + "]`nWAIT = 40"
+    $o = Run-OnRuntime $hdr (Join-Path $root "kaggle\colab-poll.py") "colab-poll-run.py" 100
+    $fx = [regex]::Match($o, "flux url\s*:\s*(https://\S+)").Groups[1].Value
+    $vx = [regex]::Match($o, "voice url\s*:\s*(https://\S+)").Groups[1].Value
+    $done = (("flux" -notin $which) -or $fx) -and (("voice" -notin $which) -or $vx)
+  } while (-not $done -and ((Get-Date) - $t0).TotalSeconds -lt $wait)
   [pscustomobject]@{
-    Flux = (&$get "flux url"); Voice = (&$get "voice url")
+    Flux = $fx; Voice = $vx   # only real https addresses: the runtime prints "None" for a server that has none
     FluxFailing = ($o -match "flux tunnel failing: True"); VoiceFailing = ($o -match "voice tunnel failing: True")
     FluxUp = ($o -match "flux local up: True"); VoiceUp = ($o -match "voice local up: True")
     Key = ($o -match "key saved: True"); Raw = $o

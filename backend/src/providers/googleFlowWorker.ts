@@ -296,7 +296,7 @@ async function useSidePanel(page: Page): Promise<void> {
 }
 
 /** Flow's upload of a first frame can stall (seen: a tile stuck at 99% for minutes): each attempt gives up after UPLOAD_WAIT_MS, reloads the page and uploads again. */
-const UPLOAD_WAIT_MS = Number(process.env.FLOW_UPLOAD_WAIT_SECONDS || 100) * 1000;
+const UPLOAD_WAIT_MS = Number(process.env.FLOW_UPLOAD_WAIT_SECONDS || 240) * 1000;
 
 async function attachStartFrame(page: Page, file: string, aspect: "9:16" | "16:9", outDir: string): Promise<void> {
   if (!fs.existsSync(file)) throw new Error(`Start frame not found: ${file}`);
@@ -304,7 +304,7 @@ async function attachStartFrame(page: Page, file: string, aspect: "9:16" | "16:9
   // clip, 100 px of black above and below), so the frame is cropped to exactly the video's shape first, like the Veoframe worker does.
   const fitted = await fitStartFrame(file, aspect, outDir);
   let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     // Uploaded files are listed in the picker by file name, and every project has a shot-1.png, so upload a copy under a unique name.
     const uniq = `sc${Date.now()}${path.extname(fitted) || ".png"}`;
     const copy = path.join(os.tmpdir(), uniq);
@@ -315,7 +315,7 @@ async function attachStartFrame(page: Page, file: string, aspect: "9:16" | "16:9
     } catch (e) {
       lastError = e;
       logger.warn("flow first-frame upload did not finish; reloading and uploading again", { attempt, error: e instanceof Error ? e.message.slice(0, 160) : String(e) });
-      if (attempt === 3) break;
+      if (attempt === 2) break;
       await page.keyboard.press("Escape").catch(() => undefined);
       await page.reload({ waitUntil: "domcontentloaded" });
       await promptBox(page).waitFor({ state: "visible", timeout: 60_000 });
@@ -417,17 +417,21 @@ async function waitUntilReady(page: Page, onStatus?: (m: string) => void): Promi
   }
 }
 
-async function downloadClip(page: Page, outFile: string): Promise<void> {
-  await tiles(page).first().click({ timeout: 10_000 });
+/**
+ * Downloads a finished clip as 720p. Flow prepares the file on its side and says "Downloading your video..." meanwhile; when Flow is busy that can take
+ * minutes, and reloading the page only restarts the preparation, so the first wait is long (FLOW_DOWNLOAD_WAIT_SECONDS, default 480) and the page is
+ * reloaded just once for a second, shorter wait. The clip exists (and was paid for) either way: a failure here never makes a new clip.
+ */
+async function downloadClip(page: Page, outFile: string, tile: Locator = tiles(page).first()): Promise<void> {
+  await tile.click({ timeout: 10_000 });
   await page.waitForURL(/\/edit\//, { timeout: 30_000 });
   const editUrl = page.url();
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
-  // The clip already exists (and was paid for): when the download does not start (seen once: no download event in 120 s) ask again on a reloaded
-  // page; never make a new clip because of it (the clip-level retry skips errors from this step).
-  for (let attempt = 1; ; attempt++) {
+  const waits = [Number(process.env.FLOW_DOWNLOAD_WAIT_SECONDS || 480) * 1000, 300_000];
+  for (let attempt = 0; attempt < waits.length; attempt++) {
     try {
       await page.getByRole("button", { name: "Download media" }).click({ timeout: 15_000 });
-      const [download] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), page.getByText("720p", { exact: false }).first().click({ timeout: 10_000 })]);
+      const [download] = await Promise.all([page.waitForEvent("download", { timeout: waits[attempt] }), page.getByText("720p", { exact: false }).first().click({ timeout: 10_000 })]);
       // Saved under a temporary name and moved into place only when it really plays.
       const tmp = `${outFile}.part`;
       fs.rmSync(tmp, { force: true });
@@ -440,12 +444,37 @@ async function downloadClip(page: Page, outFile: string): Promise<void> {
       fs.renameSync(tmp, outFile);
       return;
     } catch (e) {
-      if (attempt >= 4) throw new Error(`Flow's download failed 4 times (the clip itself exists in the Flow project): ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
-      logger.warn("flow download did not start; reloading the clip page and asking again", { attempt });
+      if (attempt === waits.length - 1) throw new Error(`Flow's download failed (the clip itself exists in the Flow project): ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+      logger.warn("flow download did not start in time; reloading the clip page once and asking again", { attempt: attempt + 1 });
       await page.keyboard.press("Escape").catch(() => undefined);
       await page.goto(editUrl, { waitUntil: "domcontentloaded" });
       await sleep(4000);
     }
+  }
+}
+
+/**
+ * Rescue: downloads a clip that Flow already made (its title is shown on the tile) without making a new one. Used when a download failed after the
+ * clip was generated and paid for. Returns the file; the caller records it on the shot.
+ */
+export async function downloadExistingClip(titlePattern: RegExp, outFile: string): Promise<string> {
+  const ctx = await getContext();
+  const page = await ctx.newPage();
+  try {
+    await openProject(page, { prompt: "", outFile, aspect: "9:16" });
+    await page.waitForTimeout(3000);
+    const all = tiles(page);
+    const n = await all.count();
+    for (let i = 0; i < n; i++) {
+      const label = (await all.nth(i).getAttribute("aria-label").catch(() => null)) ?? "";
+      if (titlePattern.test(label)) {
+        await downloadClip(page, outFile, all.nth(i));
+        return outFile;
+      }
+    }
+    throw new Error(`No clip titled like ${titlePattern} in the Flow project (${n} clips there).`);
+  } finally {
+    await page.close().catch(() => undefined);
   }
 }
 
