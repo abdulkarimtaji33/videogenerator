@@ -55,30 +55,52 @@ export class FlowSignedOutError extends Error {
   }
 }
 
+export class FlowProfileBusyError extends Error {
+  constructor() {
+    super("The Flow browser profile is already open in another Chrome window (for example the one opened with scripts/flow-profile-chrome.cmd or flow-window.js). Close that window, then try again.");
+    this.name = "FlowProfileBusyError";
+  }
+}
+
 let contextPromise: Promise<BrowserContext> | null = null;
 let chain: Promise<unknown> = Promise.resolve();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Chrome hands a second launch on the same profile to the window that already owns it and exits: Playwright then reports a closed browser. */
+const PROFILE_BUSY = /Opening in existing browser session|ProcessSingleton|profile.*in use|Target page, context or browser has been closed/i;
 
 async function getContext(): Promise<BrowserContext> {
   if (!contextPromise) {
     contextPromise = (async () => {
       const { chromium } = await import("playwright-core");
       fs.mkdirSync(FLOW_PROFILE_DIR, { recursive: true });
-      const ctx = await chromium.launchPersistentContext(FLOW_PROFILE_DIR, {
-        channel: "chrome",
-        headless: process.env.FLOW_HEADLESS === "true",
-        viewport: { width: 1500, height: 900 },
-        acceptDownloads: true,
-        chromiumSandbox: true,
-        // Playwright normally adds "--disable-extensions", which would switch off an extension installed in this profile (Claude in
-        // Chrome, so a person can look over the worker's shoulder). Keep extensions on.
-        ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
-        args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
-      });
-      ctx.on("close", () => {
-        contextPromise = null;
-      });
-      return ctx;
+      // A person may be closing the other window right now: wait for it a little (FLOW_PROFILE_WAIT_SECONDS, default 60) before giving up.
+      const waitMs = Number(process.env.FLOW_PROFILE_WAIT_SECONDS || 60) * 1000;
+      const t0 = Date.now();
+      for (;;) {
+        try {
+          const ctx = await chromium.launchPersistentContext(FLOW_PROFILE_DIR, {
+            channel: "chrome",
+            headless: process.env.FLOW_HEADLESS === "true",
+            viewport: { width: 1500, height: 900 },
+            acceptDownloads: true,
+            chromiumSandbox: true,
+            // Playwright normally adds "--disable-extensions", which would switch off an extension installed in this profile (Claude in
+            // Chrome, so a person can look over the worker's shoulder). Keep extensions on.
+            ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
+            args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
+          });
+          ctx.on("close", () => {
+            contextPromise = null;
+          });
+          return ctx;
+        } catch (e) {
+          if (!PROFILE_BUSY.test(e instanceof Error ? e.message : String(e))) throw e;
+          if (Date.now() - t0 > waitMs) throw new FlowProfileBusyError();
+          logger.warn("flow profile is open elsewhere; waiting for it to close");
+          await sleep(10_000);
+        }
+      }
     })();
     contextPromise.catch(() => {
       contextPromise = null;
@@ -322,9 +344,29 @@ async function runOne(req: FlowRequest): Promise<{ file: string }> {
   }
 }
 
-/** Makes one clip on Google Flow. Calls are serialized: one clip at a time in the browser. */
+/** Errors that retrying cannot fix (and that must not spend more credits): signed out, profile busy, refusals, no credits. */
+const FINAL_ERROR = /signed out|profile is already open|did not start the video: "|not enough credits|out of credits|violat|polic/i;
+/** Errors that come from a moment's trouble (the page, the network, a stalled render): one fresh attempt is worth it. */
+const TRANSIENT_ERROR = /did not start a video|progress has not moved|download looks incomplete|did not appear in Flow|Timeout|Target (page|closed)|net::|Navigation|ERR_/i;
+
+/** Makes one clip on Google Flow. Calls are serialized: one clip at a time in the browser. A temporary failure is retried on a fresh browser
+ * (FLOW_CLIP_RETRIES, default 1: Flow does not charge for a failed generation, but a stalled one may already have been charged). */
 export function generateOnFlow(req: FlowRequest): Promise<{ file: string }> {
-  const run = chain.then(() => runOne(req));
+  const run = chain.then(async () => {
+    const retries = Number(process.env.FLOW_CLIP_RETRIES ?? 1);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await runOne(req);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const retryable = attempt < retries && !(e instanceof FlowSignedOutError) && !(e instanceof FlowProfileBusyError) && !FINAL_ERROR.test(msg) && TRANSIENT_ERROR.test(msg);
+        if (!retryable) throw e;
+        logger.warn("flow clip failed, trying once more on a fresh browser", { error: msg.slice(0, 200), attempt: attempt + 1 });
+        await closeFlowBrowser();
+        await sleep(5000);
+      }
+    }
+  });
   chain = run.catch(() => undefined);
   return run;
 }

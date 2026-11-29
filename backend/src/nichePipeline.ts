@@ -166,6 +166,8 @@ export async function generateScript(args: {
   hook: { type: string; line: string; visual: string };
   format: VideoFormat;
   lengthSeconds: number;
+  /** Findings of the plan review about an earlier draft: the writer is asked to fix them all in this new draft. */
+  feedback?: string;
   ask?: Ask;
 }): Promise<Script> {
   const ask = args.ask ?? generateText;
@@ -399,9 +401,15 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
         projectId,
       ]);
 
-      // 5-6. Script and its review
+      // 5-6. Script and its review. When the plan review (below) finds real story or continuity problems, the script is written AGAIN with the
+      // reviewer's findings as feedback (PLAN_REVIEW_REGEN times, default 1): patching a weak story line by line did not work, a new draft does.
+      let feedback = "";
+      let regenerations = 0;
+      const rewrites: { attempt: number; reasons: string[] }[] = [];
+      const maxRegen = Number(process.env.PLAN_REVIEW_REGEN ?? 1);
+      for (;;) {
       await setStage(projectId, "script");
-      const script = await generateScript({ idea, brief, profile, facts, hook, format, lengthSeconds });
+      const script = await generateScript({ idea, brief, profile, facts, hook, format, lengthSeconds, feedback });
       await query("UPDATE projects SET script_json = ? WHERE id = ?", [JSON.stringify(script), projectId]);
 
       await setStage(projectId, "review");
@@ -438,10 +446,22 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
         });
         finalScript = pr.ctx.script;
         brief = pr.ctx.brief;
+        if (rewrites.length) pr.report.rewrites = rewrites;
         await query("UPDATE projects SET script_json = ?, brief_json = ?, plan_review_json = ? WHERE id = ?", [JSON.stringify(finalScript), JSON.stringify(brief), JSON.stringify(pr.report), projectId]);
         if (pr.report.seo) {
           await query("UPDATE projects SET chosen_title = COALESCE(?, chosen_title), title = COALESCE(?, title), description = COALESCE(?, description) WHERE id = ?", [pr.report.seo.title ?? null, pr.report.seo.title ?? null, pr.report.seo.description ?? null, projectId]);
         }
+        // Real problems left after the repairs: ask the writer for a new draft that fixes them (a review that could not run never triggers this).
+        const open = pr.report.remaining.filter((i) => (i.severity === "block" || i.severity === "fix") && ["story", "continuity", "dialogue", "prompts"].includes(i.area));
+        if (!pr.report.unavailable && open.length && regenerations < maxRegen) {
+          regenerations++;
+          const reasons = open.map((i) => `${i.shot ? `Shot ${i.shot}: ` : ""}${i.problem}${i.fix ? ` Fix: ${i.fix}` : ""}`);
+          rewrites.push({ attempt: regenerations, reasons });
+          feedback = reasons.join("\n");
+          continue;
+        }
+      }
+      break;
       }
     }
 

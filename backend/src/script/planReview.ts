@@ -106,7 +106,9 @@ const PatchSchema = z.object({
       })
     )
     .default([]),
-  anchors: z.array(z.object({ key: z.string(), lockedFeatures: z.string() })).default([]),
+  anchors: z
+    .array(z.object({ key: z.string(), lockedFeatures: opt(z.string()), kind: opt(z.enum(["character", "subject", "place", "object"])), gender: opt(z.enum(["male", "female", "neutral"])) }))
+    .default([]),
   styleBible: opt(z.string()),
   title: opt(z.string()),
   description: opt(z.string()),
@@ -151,6 +153,8 @@ export interface PlanReviewReport {
   changes: string[];
   /** Repairs that were proposed but refused by the validation, with the reason. */
   rejected: string[];
+  /** The script was written again because of these findings (one entry per new draft). */
+  rewrites?: { attempt: number; reasons: string[] }[];
   /** Replaced title/description when the repair changed them. */
   seo?: { title?: string; description?: string };
 }
@@ -222,11 +226,13 @@ const REVIEW_SYSTEM = [
 ].join("\n");
 
 const REPAIR_SYSTEM = [
-  "You repair a video plan. You receive the complete plan as JSON and the list of issues a reviewer found. Change ONLY what is needed to fix the 'block' and 'fix' issues and keep everything else exactly as it is.",
+  "You repair a video plan. You receive the complete plan as JSON and the list of issues a reviewer found. You MUST resolve every 'block' and 'fix' issue: for each one, name the shot(s) that cause it and rewrite them; keep everything else as it is. An answer that only changes speakers or anchorKeys does NOT fix a story problem.",
+  "Story-level issues (an idea requirement that is missing, a key event that is not shown, no twist, an ending that restarts the story instead of ending it, a place that drifts) need REWRITTEN shots: give the complete new 'visual' AND the complete new lines for every shot you rewrite (narration, spoken, roman), not a small tweak. An ending shot must be a warm, clear conclusion in the same place with the characters present; never 'a new story begins'. If something must be said or warned about (for example a magic object's warning), put it into the spoken line of the shot where it belongs and show it in that shot's visual.",
   "The image prompt and the video prompt of a shot are built by code from the shot's 'onScreen' text, the style line and the anchors, so to fix a prompt problem you rewrite 'onScreen' (20 to 45 words: ONE clear action, the place, who is where, ONE camera movement, no text or quotation marks), an anchor's lockedFeatures, or the styleBible. Never write prompts yourself.",
   "Rules for the fields you may change per shot: visual (= onScreen), narration (the line in English; when the plan has a spoken language it is the English meaning), spoken (the line in the spoken language, native script, at most 15 words), roman (the same words in plain Roman letters only), speaker (one of allowedSpeakers), continuesPrevious (true or false; shot 1 is always false), link ('but' or 'therefore'; never for shot 1), anchorKeys (keys that exist in anchors). Keep every line short enough for 8 seconds. If you change a spoken line, change its roman caption and its English meaning to match.",
-  "You may also change an anchor's lockedFeatures, the styleBible, the title and the description when they are the cause. Do not add or remove shots or anchors.",
-  'Reply with ONLY JSON: {"shots": [{"index": number, ...only the fields you change}], "anchors": [{"key": string, "lockedFeatures": string}], "styleBible"?: string, "title"?: string, "description"?: string, "note": one short sentence on what you changed}',
+  "An object that has to talk (a talking lantern) must be a speaker: promote it with an anchors entry {key, kind: 'character', gender} and then use its key as the speaker of its lines. You may also change an anchor's lockedFeatures, the styleBible, the title and the description when they are the cause (a description must tell this story in plain words, without source lists). Do not add or remove shots or anchors.",
+  "If the message says earlier repair attempts did not fix an issue, make a bigger, more concrete rewrite this time.",
+  'Reply with ONLY JSON: {"shots": [{"index": number, ...only the fields you change}], "anchors": [{"key": string, "lockedFeatures"?: string, "kind"?: "character", "gender"?: "male"|"female"|"neutral"}], "styleBible"?: string, "title"?: string, "description"?: string, "note": one short sentence on what you changed}',
 ].join("\n");
 
 const stripQuotes = (t: string) => t.replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
@@ -247,6 +253,33 @@ export function applyPatch(
   const shots: ScriptShot[] = ctx.script.shots.map((s) => ({ ...s, anchorKeys: [...s.anchorKeys] }));
   let seoTitle: string | undefined;
   let seoDescription: string | undefined;
+
+  // Anchors first: an object that must speak can be promoted to a character, which makes it an allowed speaker for the shots below.
+  for (const a of patch.anchors) {
+    const target = brief.anchors.find((x) => x.key === a.key);
+    if (!target) {
+      rejected.push(`anchor ${a.key}: no such anchor`);
+      continue;
+    }
+    const did: string[] = [];
+    if (a.lockedFeatures !== undefined) {
+      const lf = a.lockedFeatures.replace(/\s+/g, " ").trim();
+      if (lf.length >= 10 && lf.length <= 500) {
+        target.lockedFeatures = lf;
+        did.push("lockedFeatures");
+      } else rejected.push(`anchor ${a.key}: unusable lockedFeatures`);
+    }
+    if (a.kind === "character" && target.kind !== "character") {
+      target.kind = "character";
+      did.push("kind -> character");
+    }
+    if (a.gender && target.gender !== a.gender) {
+      target.gender = a.gender;
+      did.push("gender");
+    }
+    if (did.length) changes.push(`anchor ${a.key}: ${did.join(", ")}`);
+  }
+  for (const k of brief.anchors.filter((x) => x.kind === "character").map((x) => x.key)) speakers.add(k);
 
   for (const p of patch.shots) {
     const i = shots.findIndex((s) => s.index === p.index);
@@ -308,14 +341,6 @@ export function applyPatch(
       changes.push(`shot ${p.index}: ${done.join(", ")}`);
     }
   }
-  for (const a of patch.anchors) {
-    const target = brief.anchors.find((x) => x.key === a.key);
-    const lf = a.lockedFeatures.replace(/\s+/g, " ").trim();
-    if (target && lf.length >= 10 && lf.length <= 500) {
-      target.lockedFeatures = lf;
-      changes.push(`anchor ${a.key}: lockedFeatures`);
-    } else rejected.push(`anchor ${a.key}: unknown anchor or unusable text`);
-  }
   if (patch.styleBible !== undefined) {
     const sb = patch.styleBible.replace(/\s+/g, " ").trim();
     if (sb.length >= 20 && sb.length <= 500) {
@@ -375,7 +400,7 @@ export async function reviewPlan(args: PlanReviewArgs): Promise<{ ctx: PlanConte
       const patch = await args.step(
         args.ask,
         REPAIR_SYSTEM,
-        `The plan:\n${JSON.stringify(pkg, null, 1)}\n\nIssues to fix:\n${JSON.stringify(issues.filter((i) => i.severity !== "note"), null, 1)}`,
+        `The plan:\n${JSON.stringify(pkg, null, 1)}\n\nIssues to fix:\n${JSON.stringify(issues.filter((i) => i.severity !== "note"), null, 1)}${report.changes.length ? `\n\nEarlier repair attempts already changed: ${report.changes.join("; ")}. These issues remain, so those edits were not enough.` : ""}`,
         PatchSchema
       );
       const applied = applyPatch(ctx, patch, args.fits);

@@ -35,7 +35,7 @@ async function main() {
   const { ctx: after, report } = await textUsage.run(used, () =>
     reviewPlan({
       ctx,
-      ask: reviewAsk(),
+      ask: process.argv.includes("--raw") ? async (s, u) => { const r = await reviewAsk()(s, u); console.log("RAW REPLY: " + r.slice(0, 4000)); return r; } : reviewAsk(),
       step: jsonStep,
       fits: (s) => (s.spoken ? wc(s.spoken) <= maxSpokenWords(language) : wc(s.narration) <= MAX_SHOT_WORDS),
       maxRepairs: repairs,

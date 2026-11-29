@@ -74,16 +74,51 @@ curl -s -m 5 "http://127.0.0.1:$PORT/health"; echo
 # 3. tunnel
 CF=$BASE/flux/cloudflared; [ -x "$CF" ] || CF=/kaggle/working/flux/cloudflared; [ -x "$CF" ] || CF="$W/cloudflared"
 [ -x "$CF" ] || { retry 20 curl -fsSL --retry 5 --retry-all-errors -o "$CF" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x "$CF"; }
+# Tunnel: Cloudflare quick tunnel first; if it gives no address in 45 s (Cloudflare limits quick tunnels from shared addresses, which showed up
+# on a T4 session), say why and try the next provider (pinggy over ssh, then localhost.run). TUNNEL_PROVIDERS can reorder or shorten the list.
+CFBIN="${CF:-$W/cloudflared}"
+TUNNEL_PROVIDERS="${TUNNEL_PROVIDERS:-cloudflared pinggy localhostrun}"
 URL=""
-start_tunnel() {
-  pkill -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" 2>/dev/null; sleep 1
-  : > "$W/tunnel.log"
-  nohup "$CF" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > "$W/tunnel.log" 2>&1 &
-  local i
-  for i in $(seq 1 60); do
-    URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$W/tunnel.log" | head -n 1)
+TPID=""
+tunnel_alive() { [ -n "$TPID" ] && kill -0 "$TPID" 2>/dev/null; }
+stop_tunnel() {
+  [ -n "$TPID" ] && kill "$TPID" 2>/dev/null
+  pkill -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" 2>/dev/null
+  pkill -f "127.0.0.1:$PORT .*(pinggy|localhost.run)" 2>/dev/null
+  TPID=""
+}
+try_tunnel() { # try_tunnel <provider>: sets URL and returns 0 when the provider gave a public address
+  local pat wait_s i
+  : > "$W/tunnel.log"; URL=""
+  case "$1" in
+    cloudflared)
+      nohup "$CFBIN" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > "$W/tunnel.log" 2>&1 & TPID=$!
+      pat='https://[a-z0-9-]*\.trycloudflare\.com'; wait_s=45 ;;
+    pinggy)
+      command -v ssh >/dev/null || return 1
+      nohup ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R0:127.0.0.1:$PORT a.pinggy.io > "$W/tunnel.log" 2>&1 & TPID=$!
+      pat='https://[A-Za-z0-9.-]*pinggy[A-Za-z0-9.-]*'; wait_s=40 ;;
+    localhostrun)
+      command -v ssh >/dev/null || return 1
+      nohup ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R 80:127.0.0.1:$PORT nokey@localhost.run > "$W/tunnel.log" 2>&1 & TPID=$!
+      pat='https://[a-z0-9]*\.lhr\.life'; wait_s=40 ;;
+    *) return 1 ;;
+  esac
+  for i in $(seq 1 $((wait_s / 2))); do
+    URL=$(grep -o "$pat" "$W/tunnel.log" | head -n 1)
     [ -n "$URL" ] && return 0
+    tunnel_alive || break
     sleep 2
+  done
+  say "tunnel via $1 gave no address; its log says: $(tail -n 3 "$W/tunnel.log" | tr '\n' ' ' | cut -c1-300)"
+  stop_tunnel
+  return 1
+}
+start_tunnel() {
+  local p
+  stop_tunnel; sleep 1
+  for p in $TUNNEL_PROVIDERS; do
+    if try_tunnel "$p"; then say "tunnel provider: $p"; return 0; fi
   done
   return 1
 }
@@ -95,7 +130,7 @@ n=0
 while true; do
   sleep 60; n=$((n+1))
   curl -s -m 5 "http://127.0.0.1:$PORT/health" | grep -q . || { say "server stopped; restarting"; start_server; }
-  pgrep -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" >/dev/null || { say "tunnel stopped; restarting"; start_tunnel && say "VOICESTUDIO_PUBLIC_URL=$URL"; }
+  tunnel_alive || { say "tunnel stopped; restarting"; start_tunnel && say "VOICESTUDIO_PUBLIC_URL=$URL"; }
   # once the model is fully installed (the app installs it through the server), keep a copy on Drive
   if [ -n "$CACHE" ] && [ ! -s "$MODEL_TAR" ] && [ ! -e "$W/model-save-tried" ] && ls "$HFHUB"/models--k2-fsa--OmniVoice/snapshots/*/model.safetensors >/dev/null 2>&1 \
      && [ -z "$(ls "$HFHUB"/models--k2-fsa--OmniVoice/blobs/*.incomplete 2>/dev/null)" ]; then

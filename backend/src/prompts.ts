@@ -105,6 +105,8 @@ export function scriptPrompt(args: {
   hook: { type: string; line: string; visual: string };
   format: VideoFormat;
   shotCount: number;
+  /** Findings of the plan review about an earlier draft. */
+  feedback?: string;
 }) {
   const { brief, facts, hook, format, shotCount } = args;
   const factLines = facts.map((f) => `${f.id}. ${f.claim}`).join("\n") || "(no verified facts; state no specific numbers)";
@@ -154,6 +156,7 @@ export function scriptPrompt(args: {
       `Hook visual (shot 1 shows this): ${hook.visual}`,
       `Anchors:\n${anchorLines}`,
       `Verified facts:\n${factLines}`,
+      ...(args.feedback ? [`A reviewer rejected the previous draft for these reasons. Write a NEW script that fixes ALL of them and keeps what already worked:\n${args.feedback}`] : []),
       "Write the script now.",
     ].join("\n"),
   };
