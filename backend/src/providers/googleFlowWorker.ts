@@ -26,6 +26,7 @@ import type { BrowserContext, Locator, Page } from "playwright-core";
 import { logger } from "../log";
 import { isPlayableVideo } from "../shorts/ffmpeg";
 import { fitStartFrame } from "./veoframeWorker";
+import { closeOrphanAutomationChrome } from "./chromeProfile";
 
 const HOME = "https://flow.google.com/";
 export const FLOW_PROFILE_DIR = path.join(process.cwd(), "storage", "browser-profile", "google-flow");
@@ -69,37 +70,81 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Chrome hands a second launch on the same profile to the window that already owns it and exits: Playwright then reports a closed browser. */
 const PROFILE_BUSY = /Opening in existing browser session|ProcessSingleton|profile.*in use|Target page, context or browser has been closed/i;
 
+/** Folders that are only caches (large, rebuilt by Chrome) and the lock files that make Chrome think the copy is in use. */
+const SKIP_IN_CLONE = /(^|[\\/])(Cache|Code Cache|GPUCache|GrShaderCache|ShaderCache|DawnCache|Crashpad|BrowserMetrics|component_crx_cache|optimization_guide[^\\/]*|Safe Browsing|CacheStorage|ScriptCache)([\\/]|$)|(SingletonLock|SingletonCookie|SingletonSocket|lockfile|LOCK)$/i;
+
+/** Copies a file by reading it with shared access (Node opens files with read/write/delete sharing), which works for files Chrome keeps open. */
+function copyShared(src: string, dst: string): void {
+  const inFd = fs.openSync(src, "r");
+  try {
+    const outFd = fs.openSync(dst, "w");
+    try {
+      const buf = Buffer.allocUnsafe(1 << 20);
+      for (let n = fs.readSync(inFd, buf, 0, buf.length, null); n > 0; n = fs.readSync(inFd, buf, 0, buf.length, null)) fs.writeSync(outFd, buf, 0, n);
+    } finally {
+      fs.closeSync(outFd);
+    }
+  } finally {
+    fs.closeSync(inFd);
+  }
+}
+
+/**
+ * A working copy of the Flow profile (same Google login, no caches) for the moments when the real profile is open in a window a person is using.
+ * Windows protects the cookie key per user, not per folder, so the copy stays signed in. Files Chrome holds exclusively are skipped and counted;
+ * the copy is only used when the cookies came across.
+ */
+function cloneProfile(): string {
+  const dst = `${FLOW_PROFILE_DIR}-clone`;
+  fs.rmSync(dst, { recursive: true, force: true });
+  let copied = 0;
+  let skipped = 0;
+  const walk = (from: string, to: string) => {
+    fs.mkdirSync(to, { recursive: true });
+    for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+      const s = path.join(from, e.name);
+      if (SKIP_IN_CLONE.test(s.slice(FLOW_PROFILE_DIR.length))) continue;
+      try {
+        if (e.isDirectory()) walk(s, path.join(to, e.name));
+        else {
+          const d = path.join(to, e.name);
+          try {
+            fs.copyFileSync(s, d);
+          } catch {
+            copyShared(s, d); // a file Chrome holds open (the cookie database): read it the way Chrome allows other readers
+          }
+          copied++;
+        }
+      } catch {
+        skipped++;
+      }
+    }
+  };
+  walk(FLOW_PROFILE_DIR, dst);
+  const cookies = path.join(dst, "Default", "Network", "Cookies");
+  if (!fs.existsSync(cookies) || fs.statSync(cookies).size === 0) throw new Error(`the profile copy has no cookies (${copied} files copied, ${skipped} skipped)`);
+  logger.info("flow profile copied", { to: dst, copied, skipped });
+  return dst;
+}
+
 async function getContext(): Promise<BrowserContext> {
   if (!contextPromise) {
     contextPromise = (async () => {
-      const { chromium } = await import("playwright-core");
-      fs.mkdirSync(FLOW_PROFILE_DIR, { recursive: true });
-      // A person may be closing the other window right now: wait for it a little (FLOW_PROFILE_WAIT_SECONDS, default 60) before giving up.
-      const waitMs = Number(process.env.FLOW_PROFILE_WAIT_SECONDS || 60) * 1000;
-      const t0 = Date.now();
-      for (;;) {
+      // The real profile first (a person may be closing the other window right now: wait FLOW_PROFILE_WAIT_SECONDS, default 20). When it stays
+      // in use, work from a copy of it; only when that fails too is the error given up to the caller.
+      try {
+        return await launchOn(FLOW_PROFILE_DIR, Number(process.env.FLOW_PROFILE_WAIT_SECONDS || 20) * 1000);
+      } catch (e) {
+        if (!(e instanceof FlowProfileBusyError) || process.env.FLOW_PROFILE_CLONE === "off") throw e;
+        logger.warn("flow profile stays open elsewhere: working from a copy of it");
+        let dir: string;
         try {
-          const ctx = await chromium.launchPersistentContext(FLOW_PROFILE_DIR, {
-            channel: "chrome",
-            headless: process.env.FLOW_HEADLESS === "true",
-            viewport: { width: 1500, height: 900 },
-            acceptDownloads: true,
-            chromiumSandbox: true,
-            // Playwright normally adds "--disable-extensions", which would switch off an extension installed in this profile (Claude in
-            // Chrome, so a person can look over the worker's shoulder). Keep extensions on.
-            ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
-            args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
-          });
-          ctx.on("close", () => {
-            contextPromise = null;
-          });
-          return ctx;
-        } catch (e) {
-          if (!PROFILE_BUSY.test(e instanceof Error ? e.message : String(e))) throw e;
-          if (Date.now() - t0 > waitMs) throw new FlowProfileBusyError();
-          logger.warn("flow profile is open elsewhere; waiting for it to close");
-          await sleep(10_000);
+          dir = cloneProfile();
+        } catch (ce) {
+          logger.error("flow profile copy failed", { error: ce instanceof Error ? ce.message : String(ce) });
+          throw e;
         }
+        return await launchOn(dir, 0);
       }
     })();
     contextPromise.catch(() => {
@@ -107,6 +152,43 @@ async function getContext(): Promise<BrowserContext> {
     });
   }
   return contextPromise;
+}
+
+async function launchOn(profileDir: string, waitMs: number): Promise<BrowserContext> {
+  const { chromium } = await import("playwright-core");
+  fs.mkdirSync(profileDir, { recursive: true });
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      const ctx = await chromium.launchPersistentContext(profileDir, {
+        channel: "chrome",
+        headless: process.env.FLOW_HEADLESS === "true",
+        viewport: { width: 1500, height: 900 },
+        acceptDownloads: true,
+        chromiumSandbox: true,
+        // Playwright normally adds "--disable-extensions", which would switch off an extension installed in this profile (Claude in
+        // Chrome, so a person can look over the worker's shoulder). Keep extensions on.
+        ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--disable-component-extensions-with-background-pages"],
+        args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
+      });
+      ctx.on("close", () => {
+        contextPromise = null;
+      });
+      return ctx;
+    } catch (e) {
+      if (!PROFILE_BUSY.test(e instanceof Error ? e.message : String(e))) throw e;
+      // An automation window left behind by an earlier run (nothing owns it any more) is closed; a window a person opened never is.
+      const closed = closeOrphanAutomationChrome(profileDir);
+      if (closed.length) {
+        logger.warn("closed an automation Chrome left behind by an earlier run", { pids: closed.length });
+        await sleep(3000);
+        continue;
+      }
+      if (Date.now() - t0 > waitMs) throw new FlowProfileBusyError();
+      logger.warn("flow profile is open elsewhere; waiting for it to close");
+      await sleep(10_000);
+    }
+  }
 }
 
 export async function closeFlowBrowser(): Promise<void> {

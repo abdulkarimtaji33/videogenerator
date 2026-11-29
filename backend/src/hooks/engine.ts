@@ -8,6 +8,7 @@ import { generateText } from "../openai";
 import { parseJsonLoose } from "../jsonLoose";
 import { HOOK_TYPES, HookFormat, HookType, templatesFor } from "./library";
 import { HookReport, lintHook } from "./lint";
+import { pickProfile } from "../niche/profiles";
 
 export interface HookCandidate {
   type: HookType;
@@ -110,11 +111,21 @@ function systemPrompt(format: HookFormat): string {
   ].join("\n");
 }
 
+function isStoryNiche(ctx: HookContext): boolean {
+  try {
+    return Boolean(ctx.niche) && pickProfile(ctx.topic, ctx.niche).structure === "story";
+  } catch {
+    return false;
+  }
+}
+
 function userPrompt(ctx: HookContext): string {
   const count = ctx.count ?? 10;
   return [
     `Topic: ${ctx.topic}`,
     ctx.niche ? `Niche: ${ctx.niche}` : "",
+    // A character story is not an explainer: its hook is the FIRST LINE OF THE STORY, not a teaser aimed at the viewer.
+    isStoryNiche(ctx) ? "This is a character STORY. The hook line must be the first line of the story, said inside the story's world: a plain statement about what is happening or what is strange (for example 'The lantern on the market stall started whispering.'). Never a question and never a line addressed to the viewer ('Do you want...', 'Why does...', 'Have you ever...', 'Imagine...')." : "",
     ctx.title ? `Working title (the hook must deliver this promise): ${ctx.title}` : "",
     `Language: ${ctx.language || "English"}`,
     ctx.facts?.length ? `Verified facts you may use:\n${ctx.facts.map((f) => `- ${f}`).join("\n")}` : "No facts are verified; do not state any specific number you are not sure of.",
