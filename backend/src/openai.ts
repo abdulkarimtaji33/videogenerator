@@ -1,4 +1,5 @@
 import fs from "fs";
+import { AsyncLocalStorage } from "async_hooks";
 import OpenAI from "openai";
 import { toFile } from "openai/uploads";
 import { withRetry } from "./retry";
@@ -9,6 +10,14 @@ import { FALLBACK_QUALITY_ORDER, readTextSettings, type TextProviderId } from ".
 
 const TEXT_MODEL = process.env.OPENAI_TEXT_MODEL || "gpt-4.1";
 const IMAGE_MODEL = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2";
+
+/** Collects which text models answered during one unit of work (a project's planning), so the project can record the real model. */
+export const textUsage = new AsyncLocalStorage<Set<string>>();
+
+function modelLabel(id: TextProviderId): string {
+  const s = readTextSettings();
+  return id === "gemini" ? `gemini:${s.geminiModel}` : id === "ollama" ? `ollama:${s.ollamaModel}` : `openai:${TEXT_MODEL}`;
+}
 
 let client: OpenAI | undefined;
 
@@ -68,7 +77,9 @@ export async function generateText(system: string, user: string): Promise<string
   for (const id of order) {
     if (id !== primary && !standbyReady(id)) continue;
     try {
-      return await generateTextVia(id, system, user);
+      const text = await generateTextVia(id, system, user);
+      textUsage.getStore()?.add(modelLabel(id));
+      return text;
     } catch (err) {
       failures.push({ id, err });
       const next = order.slice(order.indexOf(id) + 1).find((n) => standbyReady(n));
@@ -79,7 +90,10 @@ export async function generateText(system: string, user: string): Promise<string
   if (failures.some((f) => f.err instanceof OllamaError || f.err instanceof GeminiError || isProviderFailure(f.err))) {
     try {
       const fb = await generateWithFallback(system, user, (m) => console.warn(m));
-      if (fb) return fb.text;
+      if (fb) {
+        textUsage.getStore()?.add("claude-fallback");
+        return fb.text;
+      }
     } catch {
       /* the provider errors below are the useful ones */
     }

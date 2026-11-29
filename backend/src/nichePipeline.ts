@@ -13,7 +13,7 @@ import { enqueue } from "./jobs/queue";
 import { query } from "./db";
 import { checkBlocked, pickProfile } from "./niche/profiles";
 import type { AnchorSpec, CreativeBrief, NicheProfile, Script, ScriptShot, SeoPackage, VerifiedFact, VideoFormat } from "./niche/types";
-import { generateText } from "./openai";
+import { generateText, textUsage } from "./openai";
 import { makeImage } from "./images";
 import { STORAGE_ROOT } from "./pipeline";
 import { anchorImagePrompt, briefPrompt, buildVideoPrompt, expandBeatsPrompt, outlinePrompt, scriptPrompt, shortRoles, shotImagePrompt } from "./prompts";
@@ -292,7 +292,17 @@ export function resumeState(project: any): { brief: CreativeBrief; script: Scrip
   }
 }
 
+/** Runs the niche pipeline and records on the project which text model(s) really wrote its plan (projects.text_models). */
 export async function runNichePipeline(projectId: number): Promise<void> {
+  const used = new Set<string>();
+  try {
+    await textUsage.run(used, () => runNichePipelineInner(projectId));
+  } finally {
+    if (used.size) await query("UPDATE projects SET text_models = ? WHERE id = ?", [[...used].join(" + ").slice(0, 60), projectId]).catch(() => undefined);
+  }
+}
+
+async function runNichePipelineInner(projectId: number): Promise<void> {
   try {
     const [project] = await query<any[]>("SELECT * FROM projects WHERE id = ?", [projectId]);
     if (!project) throw new Error(`Project ${projectId} not found`);
