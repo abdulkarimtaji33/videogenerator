@@ -33,6 +33,13 @@ import { isLanguage, type LanguageId } from "./providers/voices";
 const SHOT_SECONDS = 8;
 const IMAGE_CONCURRENCY = Number(process.env.SHOT_CONCURRENCY || 3);
 
+/** Issues that stop the paid video. Language issues are judged by a model and are often matters of taste (a different Hindi word); only the
+ * checks made in code (repeated word, wrong script, bad or missing Roman caption) stop a run. Story, prompt and continuity issues always do. */
+export function blocksVideo(i: { area?: string; problem: string }): boolean {
+  if (i.area !== "language") return true;
+  return /repeats the word|native script|Roman/i.test(i.problem);
+}
+
 export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";
 export const imageSizeFor = (format: VideoFormat): ImageSize => (format === "short" ? "1024x1536" : "1536x1024");
 
@@ -472,7 +479,7 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
           feedback = reasons.join("\n");
           continue;
         }
-        gateIssues = pr.report.unavailable ? [] : pr.report.remaining.filter((i) => i.severity === "block" || i.severity === "fix").map((i) => `${i.shot ? `shot ${i.shot}: ` : ""}${i.problem}`);
+        gateIssues = pr.report.unavailable ? [] : pr.report.remaining.filter((i) => (i.severity === "block" || i.severity === "fix") && blocksVideo(i)).map((i) => `${i.shot ? `shot ${i.shot}: ` : ""}${i.problem}`);
       }
       break;
       }

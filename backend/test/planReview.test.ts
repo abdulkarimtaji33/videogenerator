@@ -230,3 +230,12 @@ describe("autoFix and the story checks in code", () => {
     expect(issues.filter((i) => /question|moral/.test(i.problem))).toEqual([]);
   });
 });
+
+import { blocksVideo } from "../src/nichePipeline";
+describe("blocksVideo", () => {
+  it("lets taste-level language notes through but stops on code-checked ones and story problems", () => {
+    expect(blocksVideo({ area: "language", problem: "The Hindi word chosen is less natural." })).toBe(false);
+    expect(blocksVideo({ area: "language", problem: 'The line repeats the word "x" twice in a row.' })).toBe(true);
+    expect(blocksVideo({ area: "story", problem: "Anything" })).toBe(true);
+  });
+});
