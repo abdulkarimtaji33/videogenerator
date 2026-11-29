@@ -523,7 +523,7 @@ async function runOne(req: FlowRequest): Promise<{ file: string }> {
 /** Errors that retrying cannot fix (and that must not spend more credits): signed out, profile busy, refusals, no credits. */
 const FINAL_ERROR = /signed out|profile is already open|Flow's download failed|did not start the video: "|not enough credits|out of credits|violat|polic/i;
 /** Errors that come from a moment's trouble (the page, the network, a stalled render): one fresh attempt is worth it. */
-const TRANSIENT_ERROR = /did not start a video|progress has not moved|download looks incomplete|did not appear in Flow|not ready to add in Flow|Timeout|Target (page|closed)|net::|Navigation|ERR_/i;
+const TRANSIENT_ERROR = /did not start a video|audio generation failed|progress has not moved|download looks incomplete|did not appear in Flow|not ready to add in Flow|Timeout|Target (page|closed)|net::|Navigation|ERR_/i;
 
 /** Makes one clip on Google Flow. Calls are serialized: one clip at a time in the browser. A temporary failure is retried on a fresh browser
  * (FLOW_CLIP_RETRIES, default 1: Flow does not charge for a failed generation, but a stalled one may already have been charged). */
