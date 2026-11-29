@@ -1,9 +1,12 @@
-# Builds the FLUX image server (stable-diffusion.cpp sd-server) with CUDA for the free Colab/Kaggle T4 GPU and publishes it as a release file.
-# Why: compiling it on Colab's 2 CPU cores takes about 65 minutes every session; here it is built once and Colab downloads it in about a minute
-# (kaggle/flux-server.sh tries this download first and compiles only if it fails).
-# Run it by hand: Actions, "Build sd-server (CUDA, T4)", Run workflow. Nothing secret is used; the release is public (open-source MIT program).
+# Builds the FLUX image server (stable-diffusion.cpp sd-server) with CUDA for a GPU architecture and publishes it as a release file.
+# Why: compiling it on Colab's 2 CPU cores takes about 65 minutes every session; here it is built once and Colab downloads it in seconds
+# (kaggle/flux-server.sh reads the GPU's compute capability, downloads the matching file, and compiles only if that fails).
+# Run it by hand: Actions, "Build sd-server (CUDA)", Run workflow. Run it once per architecture:
+#   arch 75 = NVIDIA T4 (free Colab and Kaggle GPUs)      -> sd-server-<tag>-sm75-cuda13.tgz
+#   arch 89 = NVIDIA RTX 4090 (Ada)                       -> sd-server-<tag>-sm89-cuda13.tgz
+# All files go to the same release (sd-server-<tag>). Nothing secret is used; the release is public (open-source MIT program).
 
-name: Build sd-server (CUDA, T4)
+name: Build sd-server (CUDA)
 
 on:
   workflow_dispatch:
@@ -12,6 +15,14 @@ on:
         description: "stable-diffusion.cpp release tag to build"
         default: "master-1111-6874e49"
         required: true
+      arch:
+        description: "CUDA architecture: 75 = T4, 89 = RTX 4090"
+        default: "75"
+        required: true
+        type: choice
+        options:
+          - "75"
+          - "89"
 
 permissions:
   contents: write
@@ -21,9 +32,10 @@ jobs:
     runs-on: ubuntu-22.04
     # The same CUDA version (13.0) that built successfully on Colab.
     container: nvidia/cuda:13.0.3-devel-ubuntu22.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       TAG: ${{ inputs.tag }}
+      ARCH: ${{ inputs.arch }}
     steps:
       - name: Tools
         run: |
@@ -39,11 +51,12 @@ jobs:
           git checkout -q "$TAG"
           git submodule update --init --recursive
 
-      - name: Build (T4 only, no FlashAttention kernels)
+      - name: Build (one architecture, no FlashAttention kernels)
         working-directory: sd
         run: |
           nvcc --version | tail -n 1
-          cmake -B build -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA_FA=OFF
+          echo "building for sm${ARCH}"
+          cmake -B build -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${ARCH}" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA_FA=OFF
           cmake --build build -j"$(nproc)" --target sd-server
 
       - name: Package
@@ -51,8 +64,8 @@ jobs:
         run: |
           test -x bin/sd-server
           file bin/sd-server
-          ldd bin/sd-server || true   # libcuda is missing here (no GPU driver in CI) and is present on Colab
-          NAME="sd-server-${TAG}-sm75-cuda13.tgz"
+          ldd bin/sd-server || true   # libcuda is missing here (no GPU driver in CI) and is present on a GPU machine
+          NAME="sd-server-${TAG}-sm${ARCH}-cuda13.tgz"
           tar -czf "../../${NAME}" $(find . -type f \( -path './bin/*' -o -name '*.so' -o -name '*.so.*' \) | sed 's#^\./##')
           cd ../..
           sha256sum "${NAME}" | tee "${NAME}.sha256"
@@ -63,10 +76,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: sd-server-${{ inputs.tag }}
-          name: "sd-server ${{ inputs.tag }} (CUDA 13, T4)"
+          name: "sd-server ${{ inputs.tag }} (CUDA 13)"
           body: |
-            Prebuilt `sd-server` from stable-diffusion.cpp `${{ inputs.tag }}` for the NVIDIA T4 GPU (CUDA 13.0, compute capability 7.5, no FlashAttention kernels).
-            Used by `kaggle/flux-server.sh` so a free Colab session does not have to compile it (about 65 minutes). Linux x86_64 only. stable-diffusion.cpp is MIT licensed.
+            Prebuilt `sd-server` from stable-diffusion.cpp `${{ inputs.tag }}` (CUDA 13.0, no FlashAttention kernels), Linux x86_64 only.
+            One file per GPU architecture: `sm75` = NVIDIA T4 (free Colab and Kaggle), `sm89` = RTX 4090.
+            Used by `kaggle/flux-server.sh`, which picks the file by the GPU's compute capability, so a session does not have to compile it (about 65 minutes). stable-diffusion.cpp is MIT licensed.
           files: |
             ${{ env.ASSET }}
             ${{ env.ASSET }}.sha256

@@ -17,6 +17,11 @@ set -u
 # Kaggle keeps its files in /kaggle/working, Google Colab in /content.
 if [ -n "${FLUX_WORKDIR:-}" ]; then W="$FLUX_WORKDIR"; elif [ -d /kaggle/working ]; then W=/kaggle/working/flux; elif [ -d /content ]; then W=/content/flux; else W="$HOME/flux"; fi
 SD_TAG=master-1111-6874e49
+# The GPU's compute capability decides which prebuilt file to download: 7.5 = T4 (sm75), 8.9 = RTX 4090 (sm89). Any other card tries the T4 file
+# (it carries portable code that newer cards translate on first start) and otherwise compiles for its own capability.
+CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -d '. \r')
+case "$CAP" in 75|89) GPU_ARCH="$CAP" ;; *) GPU_ARCH=75 ;; esac
+COMPILE_ARCH="${CAP:-75}"
 PORT=7860
 mkdir -p "$W/models" && cd "$W" || exit 1
 say() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -47,7 +52,7 @@ BIN="$W/sd/build/bin/sd-server"
 # and restored in seconds next time. Only the server program and its libraries (about 100 MB) are stored, no models and no secrets.
 CACHE=""
 [ -d /content/drive/MyDrive ] && CACHE="/content/drive/MyDrive/shotcraft-flux-cache" && mkdir -p "$CACHE"
-CACHE_TGZ="$CACHE/sd-server-$SD_TAG-sm75.tgz"
+CACHE_TGZ="$CACHE/sd-server-$SD_TAG-sm$GPU_ARCH.tgz"
 has_missing_libs() { ldd "$1" 2>/dev/null | grep -q "not found"; }
 if [ ! -x "$BIN" ] && [ -n "$CACHE" ] && [ -s "$CACHE_TGZ" ]; then
   say "restoring the built server from Drive"
@@ -57,17 +62,22 @@ fi
 # Prebuilt server from GitHub (built by .github/workflows/build-sd-server.yml, CUDA 13 for the T4): a download of about a minute instead of
 # the 65 minute compile. Checked the same way as the Drive copy; if it does not run here, the compile below still happens.
 if [ ! -x "$BIN" ]; then
-  REL_URL="https://github.com/abdulkarimtaji33/videogenerator/releases/download/sd-server-$SD_TAG/sd-server-$SD_TAG-sm75-cuda13.tgz"
-  say "trying the prebuilt server from GitHub"
-  mkdir -p "$W/sd/build"
-  if curl -fsSL --retry 5 --retry-all-errors -o "$W/sd-prebuilt.tgz" "$REL_URL" && tar -xzf "$W/sd-prebuilt.tgz" -C "$W/sd/build" 2>/dev/null \
-     && [ -x "$BIN" ] && ! has_missing_libs "$BIN" && "$BIN" --help >/dev/null 2>&1; then
-    say "using the prebuilt server (no build needed)"
-    [ -n "$CACHE" ] && [ ! -s "$CACHE_TGZ" ] && cp "$W/sd-prebuilt.tgz" "$CACHE_TGZ" && say "kept a copy on Drive"
-  else
-    say "the prebuilt server is not available or does not run here; building instead"
-    rm -rf "$W/sd/build"
-  fi
+  say "GPU compute capability: ${CAP:-unknown}; trying the prebuilt server from GitHub (sm$GPU_ARCH first)"
+  ARCHES="$GPU_ARCH"; [ "$GPU_ARCH" = 75 ] || ARCHES="$GPU_ARCH 75"
+  for A in $ARCHES; do
+    [ -x "$BIN" ] && break
+    REL_URL="https://github.com/abdulkarimtaji33/videogenerator/releases/download/sd-server-$SD_TAG/sd-server-$SD_TAG-sm$A-cuda13.tgz"
+    rm -rf "$W/sd/build"; mkdir -p "$W/sd/build"
+    if curl -fsSL --retry 5 --retry-all-errors -o "$W/sd-prebuilt.tgz" "$REL_URL" && tar -xzf "$W/sd-prebuilt.tgz" -C "$W/sd/build" 2>/dev/null \
+       && [ -x "$BIN" ] && ! has_missing_libs "$BIN" && "$BIN" --help >/dev/null 2>&1; then
+      say "using the prebuilt server sm$A (no build needed)"
+      [ -n "$CACHE" ] && [ ! -s "$CACHE_TGZ" ] && cp "$W/sd-prebuilt.tgz" "$CACHE_TGZ" && say "kept a copy on Drive"
+    else
+      say "the prebuilt server sm$A is not available or does not run here"
+      rm -rf "$W/sd/build"
+    fi
+  done
+  [ -x "$BIN" ] || say "no prebuilt server worked; building instead"
 fi
 [ -n "$CACHE" ] || say "Drive is not mounted: the build will not be saved (mount it first to avoid the 65 minute build next time)"
 if [ ! -x "$BIN" ]; then
@@ -78,7 +88,7 @@ if [ ! -x "$BIN" ]; then
   cd sd && git checkout -q "$SD_TAG" && retry 8 git submodule update --init --recursive
   # GGML_CUDA_FA=OFF skips the FlashAttention GPU kernels: they take 40+ minutes to compile on a 2-core Colab machine (measured), the
   # rest builds in a few minutes, and the image server works without them.
-  cmake -B build -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA_FA=OFF > "$W/cmake.log" 2>&1 || { tail -n 25 "$W/cmake.log"; say "cmake failed"; exit 1; }
+  cmake -B build -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$COMPILE_ARCH" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA_FA=OFF > "$W/cmake.log" 2>&1 || { tail -n 25 "$W/cmake.log"; say "cmake failed"; exit 1; }
   cmake --build build -j"$(nproc)" --target sd-server > "$W/build.log" 2>&1 || { tail -n 30 "$W/build.log"; say "build failed"; exit 1; }
   cd "$W"
   [ -x "$BIN" ] || BIN=$(find "$W/sd/build" -name sd-server -type f | head -n 1)
