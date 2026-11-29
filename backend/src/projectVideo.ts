@@ -89,7 +89,8 @@ export function planFromProject(project: any, shots: any[]): ShortPlan {
     niche: project.niche || "project",
     topic: String(project.idea_prompt || title).slice(0, 300),
     title,
-    flow: "veoframe",
+    // Which video site makes the clips: CLIP_FLOW in .env (google-flow, veoframe, ...), default Veoframe.
+    flow: (["google-flow", "veoframe", "higgsfield", "fal"] as const).find((f) => f === process.env.CLIP_FLOW) ?? "veoframe",
     format: long ? "long" : "short",
     aspect: long ? "16:9" : "9:16",
     targetSeconds: Math.max(15, total),

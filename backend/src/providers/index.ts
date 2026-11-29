@@ -8,6 +8,7 @@ import { kokoroTts } from "./kokoro";
 import { voiceStudioTts } from "./voicestudio";
 import { readVoiceSettings } from "../voice/settings";
 import { generateOnVeoframe } from "./veoframeWorker";
+import { generateOnFlow } from "./googleFlowWorker";
 import { falClips, falImages } from "./fal";
 import { fluxLocal } from "./fluxLocal";
 import { veoframeMode } from "./instructions";
@@ -21,9 +22,18 @@ export const googleFlow: ClipProvider = {
   id: "google-flow",
   label: "Google Flow (Veo 3.1, browser)",
   kind: "browser",
+  // Automatic: the worker (googleFlowWorker.ts) drives Flow in its own signed-in browser profile (sign in once with
+  // `node scripts/flow-login.js`). Set GOOGLE_FLOW_AUTOMATION=false to fall back to the manual job pack (a person or Claude in Chrome does
+  // the clicks); a manual run is only used by one-click runs when FLOW_WORKER_READY=true says someone is ready.
+  automatic: () => process.env.GOOGLE_FLOW_AUTOMATION !== "false" || process.env.FLOW_WORKER_READY === "true",
   status: () => ({ ok: true }),
   cost: (req) => flowCredits(req.model || FLOW_MODEL),
-  generateClip: (req) => runBrowserJob("google-flow", { ...req, model: req.model || FLOW_MODEL }),
+  async generateClip(req) {
+    if (process.env.GOOGLE_FLOW_AUTOMATION === "false") return runBrowserJob("google-flow", { ...req, model: req.model || FLOW_MODEL });
+    const outFile = clipOutput(req.runDir, req.clipId);
+    const r = await generateOnFlow({ prompt: req.prompt, outFile, startFrame: req.referenceImage, aspect: req.aspect, seconds: req.seconds, model: req.model || FLOW_MODEL });
+    return { file: r.file, provider: "google-flow" };
+  },
 };
 
 /** Flow B: Veoframe web studio. Switched off until the account is activated (planned for 2026-11-22). */

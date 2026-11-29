@@ -1,0 +1,276 @@
+/// <reference lib="dom" />
+// (The page.evaluate callbacks below run inside the browser, so they use DOM types.)
+// Drives Google Flow (flow.google.com) in the worker's own Chrome profile, separate from the owner's normal Chrome. The owner signs in
+// once with `node scripts/flow-login.js`; the session lives in storage/browser-profile/google-flow (gitignored). This class never types
+// a password or approves a Google consent screen.
+//
+// Page facts (mapped by hand in Chrome on 2026-11-29, Google AI Plus account):
+//  - A project page has an AGENT panel on the right: textbox "What do you want to create?", button "Add ingredients to the prompt box"
+//    (opens an asset picker with "Upload media", which opens a file chooser), button "Start generation" (the send arrow), and a chat
+//    "session history" button with "Create new session". The gear in the panel ("Agent settings") has "Confirm before generating"
+//    (Always / Never) and "Video defaults" (model, aspect ratio, number of outputs); they are saved per project.
+//  - With "Always" the agent asks "...costing 10 credits?" with Approve / Always approve in project / Reject (Veo 3.1 - Lite is 10 credits
+//    for an 8 second clip). This worker clicks Approve when it appears.
+//  - A new tile (flow-grid-tile-container, aria-label = the clip title, newest first) appears in "All media" as soon as the video starts,
+//    with a ".loading-percentage" that counts up (5% -> 34% -> ...). When it disappears and the tile shows an img.thumbnail, the clip is
+//    ready. Clicking the tile opens /project/<id>/edit/<clipId>, where the button "Download media" opens a menu: 270p GIF, 720p original
+//    size, 1080p upscaled, 4K (upgrade only).
+//
+// There is NO fixed wait for a clip: it is finished the moment the progress counter goes away, and only called stuck when the percentage
+// stops moving for STALL_MS (clips take anywhere from seconds to many minutes).
+
+import fs from "fs";
+import path from "path";
+import type { BrowserContext, Locator, Page } from "playwright-core";
+import { logger } from "../log";
+import { isPlayableVideo } from "../shorts/ffmpeg";
+
+const HOME = "https://flow.google.com/";
+export const FLOW_PROFILE_DIR = path.join(process.cwd(), "storage", "browser-profile", "google-flow");
+const PROJECT_FILE = path.join(process.cwd(), "storage", "flow-project.json");
+
+/** The clip is called stuck when its progress has not moved for this long (not a total time limit). */
+const STALL_MS = Number(process.env.FLOW_STALL_SECONDS || 240) * 1000;
+/** The agent needs to understand the prompt and start the video before a tile appears. */
+const START_MS = Number(process.env.FLOW_START_SECONDS || 240) * 1000;
+
+export interface FlowRequest {
+  prompt: string;
+  outFile: string;
+  /** Image used as the first frame (image-to-video). */
+  startFrame?: string;
+  aspect: "9:16" | "16:9";
+  seconds?: number;
+  /** Flow model name in the Video defaults list, e.g. "Veo 3.1 - Lite" (the cheapest). */
+  model?: string;
+  onStatus?: (message: string) => void;
+}
+
+export class FlowSignedOutError extends Error {
+  constructor() {
+    super("Google Flow is signed out. Run `node scripts/flow-login.js` in backend/ and sign in once.");
+    this.name = "FlowSignedOutError";
+  }
+}
+
+let contextPromise: Promise<BrowserContext> | null = null;
+let chain: Promise<unknown> = Promise.resolve();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function getContext(): Promise<BrowserContext> {
+  if (!contextPromise) {
+    contextPromise = (async () => {
+      const { chromium } = await import("playwright-core");
+      fs.mkdirSync(FLOW_PROFILE_DIR, { recursive: true });
+      const ctx = await chromium.launchPersistentContext(FLOW_PROFILE_DIR, {
+        channel: "chrome",
+        headless: process.env.FLOW_HEADLESS === "true",
+        viewport: { width: 1500, height: 900 },
+        acceptDownloads: true,
+        chromiumSandbox: true,
+        ignoreDefaultArgs: ["--enable-automation"],
+        args: ["--hide-crash-restore-bubble", "--disable-blink-features=AutomationControlled"],
+      });
+      ctx.on("close", () => {
+        contextPromise = null;
+      });
+      return ctx;
+    })();
+    contextPromise.catch(() => {
+      contextPromise = null;
+    });
+  }
+  return contextPromise;
+}
+
+export async function closeFlowBrowser(): Promise<void> {
+  if (!contextPromise) return;
+  const p = contextPromise;
+  contextPromise = null;
+  try {
+    await (await p).close();
+  } catch {
+    /* already closed */
+  }
+}
+
+function onFlow(page: Page): boolean {
+  return new URL(page.url()).hostname === "flow.google.com";
+}
+
+async function dismissDialogs(page: Page): Promise<void> {
+  // A "what's new" dialog (arrow, then "Get started") can cover the first project; close whatever is there.
+  for (let i = 0; i < 3; i++) {
+    const next = page.getByRole("button", { name: /^(get started|got it|done|close|skip)$/i }).first();
+    if (await next.isVisible().catch(() => false)) {
+      await next.click({ timeout: 3000 }).catch(() => undefined);
+      await page.waitForTimeout(500);
+    } else break;
+  }
+}
+
+/** Opens the saved project (the one whose defaults are Veo Lite, 9:16, x1) or makes a new one and sets those defaults. */
+async function openProject(page: Page, req: FlowRequest): Promise<void> {
+  let saved: { url?: string } = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf-8"));
+  } catch {
+    /* none yet */
+  }
+  if (saved.url) {
+    await page.goto(saved.url, { waitUntil: "domcontentloaded" });
+    if (!onFlow(page)) throw new FlowSignedOutError();
+    const box = page.getByRole("textbox", { name: "What do you want to create?" });
+    if (await box.waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false)) {
+      await dismissDialogs(page);
+      return;
+    }
+  }
+  await page.goto(HOME, { waitUntil: "domcontentloaded" });
+  if (!onFlow(page)) throw new FlowSignedOutError();
+  await page.getByText("New project", { exact: false }).first().click({ timeout: 30_000 });
+  await page.waitForURL(/\/project\//, { timeout: 30_000 });
+  await dismissDialogs(page);
+  await page.getByRole("textbox", { name: "What do you want to create?" }).waitFor({ state: "visible", timeout: 30_000 });
+  await setVideoDefaults(page, req);
+  fs.mkdirSync(path.dirname(PROJECT_FILE), { recursive: true });
+  fs.writeFileSync(PROJECT_FILE, JSON.stringify({ url: page.url(), model: req.model || "Veo 3.1 - Lite", createdAt: new Date().toISOString() }, null, 2));
+}
+
+async function setVideoDefaults(page: Page, req: FlowRequest): Promise<void> {
+  await page.getByRole("button", { name: "Agent settings" }).click({ timeout: 10_000 });
+  await page.getByText("Video defaults").first().click({ timeout: 10_000 });
+  await page.getByText(req.model || "Veo 3.1 - Lite", { exact: true }).first().click({ timeout: 10_000 });
+  await page.getByText(req.aspect, { exact: true }).first().click({ timeout: 10_000 });
+  await page.getByText("x1", { exact: true }).first().click({ timeout: 10_000 });
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: /back|←/i }).first().click({ timeout: 3000 }).catch(() => undefined);
+  await page.keyboard.press("Escape").catch(() => undefined);
+}
+
+async function newSession(page: Page): Promise<void> {
+  // Each clip gets a fresh agent session, so earlier requests in the chat cannot be repeated by mistake.
+  await page.getByRole("button", { name: "Open session history" }).click({ timeout: 10_000 });
+  await page.getByText("Create new session").click({ timeout: 10_000 });
+  await page.getByRole("textbox", { name: "What do you want to create?" }).waitFor({ state: "visible", timeout: 15_000 });
+}
+
+const tiles = (page: Page): Locator => page.locator("flow-grid-tile-container");
+
+async function attachStartFrame(page: Page, file: string): Promise<void> {
+  if (!fs.existsSync(file)) throw new Error(`Start frame not found: ${file}`);
+  await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 10_000 });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15_000 }), page.getByText("Upload media").first().click({ timeout: 10_000 })]);
+  await chooser.setFiles(file);
+  // The picker closes and a thumbnail chip appears in the prompt box; give the upload time to finish.
+  await page.waitForTimeout(4000);
+  await page.keyboard.press("Escape").catch(() => undefined);
+}
+
+function agentPrompt(req: FlowRequest): string {
+  const secs = req.seconds ?? 8;
+  const frame = req.startFrame ? " Use the attached image as the exact first frame of the video." : "";
+  return `Generate exactly one new video clip, ${secs} seconds, ${req.aspect === "9:16" ? "vertical 9:16" : "horizontal 16:9"}, with the project's default video model.${frame} Use this exact prompt, unchanged: ${req.prompt}`;
+}
+
+/** Sends the prompt, approves the cost question if it appears, and returns once a NEW tile exists. */
+async function submit(page: Page, req: FlowRequest, before: number, onStatus?: (m: string) => void): Promise<void> {
+  const box = page.getByRole("textbox", { name: "What do you want to create?" });
+  await box.click({ timeout: 10_000 });
+  await box.fill(agentPrompt(req));
+  await page.getByRole("button", { name: "Start generation" }).click({ timeout: 10_000 });
+  onStatus?.("Prompt sent to the Flow agent...");
+  const t0 = Date.now();
+  while (Date.now() - t0 < START_MS) {
+    // The cost question: approve it (the cost is the model's price for one clip, shown in the question).
+    const approve = page.getByText("Approve", { exact: true }).first();
+    if (await approve.isVisible().catch(() => false)) {
+      const asked = await page.locator("body").innerText().then((t) => /costing (\d+) credits/i.exec(t)?.[1]).catch(() => undefined);
+      logger.info("flow cost question approved", { credits: asked });
+      await approve.click({ timeout: 5000 }).catch(() => undefined);
+    }
+    if ((await tiles(page).count()) > before) return;
+    const said = await page.locator("body").innerText().catch(() => "");
+    const refusal = /(can't|cannot|unable to|not able to) (generate|create)|violat|blocked|against (our|the) polic|out of credits|not enough credits/i.exec(said);
+    if (refusal) throw new Error(`Flow did not start the video: "${refusal[0]}"`);
+    await sleep(1500);
+  }
+  throw new Error(`Flow did not start a video within ${Math.round(START_MS / 1000)} s of the prompt.`);
+}
+
+/** Watches the newest tile: done when the progress counter is gone and a thumbnail shows; stuck only when the % stops moving. */
+async function waitUntilReady(page: Page, onStatus?: (m: string) => void): Promise<void> {
+  let lastPct = -1;
+  let lastMove = Date.now();
+  for (;;) {
+    const tile = tiles(page).first();
+    const pctText = await tile.locator(".loading-percentage").first().textContent({ timeout: 2000 }).catch(() => null);
+    if (pctText) {
+      const pct = parseInt(pctText, 10);
+      if (pct !== lastPct) {
+        lastPct = pct;
+        lastMove = Date.now();
+        onStatus?.(`Rendering on Flow: ${pct}%`);
+      }
+    } else if (await tile.locator("img.thumbnail").first().isVisible().catch(() => false)) {
+      return;
+    } else {
+      const text = (await tile.innerText().catch(() => "")).toLowerCase();
+      if (/fail|error|couldn.?t|try again/.test(text)) throw new Error(`Flow reports the clip failed: ${text.slice(0, 160)}`);
+    }
+    if (Date.now() - lastMove > STALL_MS) throw new Error(`Flow's progress has not moved for ${Math.round(STALL_MS / 1000)} s (stuck at ${lastPct}%).`);
+    await sleep(2000);
+  }
+}
+
+async function downloadClip(page: Page, outFile: string): Promise<void> {
+  await tiles(page).first().click({ timeout: 10_000 });
+  await page.waitForURL(/\/edit\//, { timeout: 30_000 });
+  await page.getByRole("button", { name: "Download media" }).click({ timeout: 15_000 });
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), page.getByText("720p", { exact: false }).first().click({ timeout: 10_000 })]);
+  // Saved under a temporary name and moved into place only when it really plays.
+  const tmp = `${outFile}.part`;
+  fs.rmSync(tmp, { force: true });
+  await download.saveAs(tmp);
+  const size = fs.statSync(tmp).size;
+  if (size < 50_000 || !(await isPlayableVideo(tmp))) {
+    fs.rmSync(tmp, { force: true });
+    throw new Error(`The Flow download looks incomplete (${size} bytes, not a playable video).`);
+  }
+  fs.renameSync(tmp, outFile);
+}
+
+async function runOne(req: FlowRequest): Promise<{ file: string }> {
+  const ctx = await getContext();
+  const page = await ctx.newPage();
+  try {
+    req.onStatus?.("Opening Google Flow...");
+    await openProject(page, req);
+    await newSession(page);
+    const before = await tiles(page).count();
+    if (req.startFrame) await attachStartFrame(page, req.startFrame);
+    await submit(page, req, before, req.onStatus);
+    logger.info("flow started", { aspect: req.aspect, startFrame: Boolean(req.startFrame) });
+    await waitUntilReady(page, req.onStatus);
+    req.onStatus?.("Downloading the clip...");
+    await downloadClip(page, req.outFile);
+    logger.info("flow downloaded", { file: req.outFile });
+    return { file: req.outFile };
+  } catch (e) {
+    const shot = path.join(path.dirname(req.outFile), `flow-error-${Date.now()}.png`);
+    fs.mkdirSync(path.dirname(shot), { recursive: true });
+    await page.screenshot({ path: shot }).catch(() => undefined);
+    logger.error("flow failed", { error: e instanceof Error ? e.message : String(e), screenshot: shot });
+    throw e;
+  } finally {
+    await page.close().catch(() => undefined);
+  }
+}
+
+/** Makes one clip on Google Flow. Calls are serialized: one clip at a time in the browser. */
+export function generateOnFlow(req: FlowRequest): Promise<{ file: string }> {
+  const run = chain.then(() => runOne(req));
+  chain = run.catch(() => undefined);
+  return run;
+}
