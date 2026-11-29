@@ -68,20 +68,31 @@ voicesRouter.get("/languages", (_req, res) => {
   res.json({ languages: (["hi", "ur", "en"] as LanguageId[]).map((id) => ({ id, label: LANGUAGE_LABEL[id], lines: SAMPLE_LINES[id], referenceSentence: REFERENCE_SENTENCE[id] })), slots: CAST_SLOTS });
 });
 
+let modelsCache: { at: number; value: { omnivoice: boolean; asr: boolean } } | null = null;
+
 /** Server status and the models that are installed. */
 voicesRouter.get(
   "/status",
   asyncHandler(async (_req, res) => {
     const s = readVoiceSettings();
     const h = await quickHealth();
-    let models: { omnivoice: boolean; asr: boolean } | null = null;
+    let models = modelsCache?.value ?? null;
     if (h?.online && h.keyOk !== false) {
-      try {
-        const m = await installedModels();
-        models = { omnivoice: m.some((x) => x.repo_id === "k2-fsa/OmniVoice" && x.installed), asr: m.some((x) => x.role === "ASR" && x.installed) };
-      } catch {
-        /* the status card still shows the server as online */
+      // /models is a big reply (about 97 KB) that a tunnel can cut or slow down, so it is fetched in the background:
+      // the page gets the last known answer at once and the next poll gets the fresh one.
+      if (!modelsCache || Date.now() - modelsCache.at > 60_000) {
+        const job = installedModels()
+          .then((m) => {
+            modelsCache = { at: Date.now(), value: { omnivoice: m.some((x) => x.repo_id === "k2-fsa/OmniVoice" && x.installed), asr: m.some((x) => x.role === "ASR" && x.installed) } };
+          })
+          .catch(() => {
+            /* the status card still shows the server as online */
+          });
+        await Promise.race([job, new Promise((r) => setTimeout(r, 3000))]);
+        models = modelsCache?.value ?? null;
       }
+    } else {
+      modelsCache = null;
     }
     res.json({
       configured: !!s.voicestudioUrl,
