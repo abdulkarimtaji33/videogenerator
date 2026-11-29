@@ -164,7 +164,16 @@ How to set it up (all through the browser, once per new notebook):
 
 **Bug found and fixed (commit ccfcb39):** when both launchers ran on the same machine, the FLUX launcher's tunnel code killed every Cloudflare tunnel, including VoiceStudio's (it restarted by itself with a new address, 2 minutes in). Each launcher now only touches its own tunnel. The Kaggle session started before the fix still works; its voice address is the last one in the log.
 
-## Automating the start-up (planned; the owner wants it fully automatic)
+## DONE: one-command start-up with the official Colab CLI (verified 2026-11-29, nobody types a key)
+The owner bought **Google AI Plus** (50 Colab compute units a month; the account showed 80 units). Google's own command line `google-colab-cli` (version 0.8.0, Linux and macOS only, so it runs in WSL Ubuntu on this PC) starts a GPU runtime and runs code on it. Tested end to end from nothing: **about 4 minutes** from the command to a working FLUX server, VoiceStudio, both models and five Hindi voices.
+- **One-time login:** double-click `scripts/colab-login.cmd`, open the link it prints, approve, paste the code (the owner does this; it is saved in WSL). `colab usage` shows the balance.
+- **Start everything:** `powershell -File scripts\gpu-up.ps1 [-Gpu L4|T4|G4|A100|H100] [-Lang hi|ur|en]`. It starts a runtime named `gpu`, runs `kaggle/colab-launch.py` (downloads the two launchers from GitHub and starts them with `Popen(start_new_session=True)`), `kaggle/colab-poll.py` (waits for both public addresses and writes the generated voice key to a file on the runtime), copies that file to `backend/storage/voice-key.txt` with `colab download` (the key is never printed), runs `set-flux-url.js` and `set-voicestudio.js`, then `voice-setup.ts`. The app needs no restart.
+- **Stop it:** `powershell -File scripts\gpu-up.ps1 -Stop` (an idle runtime keeps spending units).
+- **Cost:** the **L4 uses 2.33 units an hour** (T4 about 1.2 to 1.8), so 80 units is about 34 hours. The L4 has compute capability 8.9, so it also runs the RTX 4090 build (sm89), now tested on a real sm89 GPU.
+- **Measured on the L4:** FLUX test image 5 s on the server (T4: 14 to 29 s); through the app 21 to 27 s, because the 3 MB PNG is downloaded over this PC's slow internet (the tunnel, not the GPU, is the limit now). Voice take about 5 s for 6 s of Hindi.
+- **Quirks:** WSL resets its DNS on every start (`scripts/colab-wsl.sh` fixes it each call); `colab exec` stops after 30 s of silence, so long waits use `--timeout`; wsl.exe prints a harmless network warning on stderr.
+
+## (older notes) Automating the start-up (planned; the owner wants it fully automatic)
 Free sessions end after about 1.5 hours, so the start-up must be repeatable without a person. Rules: no key is ever typed (the VoiceStudio script makes its own); the Google sign-in is done once by the owner in a dedicated Chrome profile; the script waits for real signals (never fixed delays); it stops and reports on a CAPTCHA or the "usage limits" dialog; it falls back to Kaggle, then to the Microsoft voices and the slow local FLUX.
 
 Page elements found by reading the Colab page (more stable than screen positions, which move when Chrome shows the "started debugging this browser" bar):
