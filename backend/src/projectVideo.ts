@@ -20,7 +20,7 @@ import { critiqueEditPlan } from "./edit/critique";
 import type { EditReview } from "./edit/types";
 import { buildShort, runPaths } from "./shorts/assemble";
 import { isPlayableVideo } from "./shorts/ffmpeg";
-import { narrateClip, resolveProvider, type NarrationResult } from "./shorts/narrate";
+import { narrateClip, narrationCurrent, resolveProvider, type NarrationResult } from "./shorts/narrate";
 import { progressOf, videoSteps } from "./progress/tracker";
 import { withOwnerWait } from "./resilience/owner";
 import { withTimeout } from "./resilience/timeout";
@@ -221,7 +221,9 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
     const clipsToMake = await Promise.all(shots.map(async (s) => !(s.video_path && (await isPlayableVideo(path.join(STORAGE_ROOT, s.video_path))))));
     await tr.start("video", videoSteps({ clips: shots.length, clipsToMake: clipsToMake.filter(Boolean).length }));
     tr.begin("voice check");
-    if (clipsToMake.some(Boolean) && readVoiceSettings().provider === "voicestudio") {
+    // Every line already spoken from the current text and voice: the speech server is not needed, so a stopped GPU blocks nothing.
+    const voiceNeeded = plan0.clips.some((c) => !narrationCurrent(SHORTS_ROOT, plan0, c));
+    if (clipsToMake.some(Boolean) && voiceNeeded && readVoiceSettings().provider === "voicestudio") {
       let h = await voiceStudioHealth();
       if ((!h.online || h.keyOk === false) && gpuAutostartEnabled()) {
         tr.wait("voice check", "the speech server is down; starting the GPU side");

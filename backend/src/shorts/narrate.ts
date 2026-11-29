@@ -101,6 +101,19 @@ export async function narrateClip(storageRoot: string, plan: ShortPlan, c: Short
   return { clipId: c.id, seconds: d, room, fits: d <= room };
 }
 
+/** True when the clip's line is already spoken and timed from the current text and voice: no speech server is needed for it. */
+export function narrationCurrent(storageRoot: string, plan: ShortPlan, c: ShortPlan["clips"][number]): boolean {
+  if (!c.narration.trim()) return true;
+  const P = runPaths(storageRoot, plan.id);
+  const mp3 = path.join(P.work, `narr-${c.id}.mp3`);
+  if (!fs.existsSync(mp3) || !fs.existsSync(path.join(P.work, `words-${c.id}.json`))) return false;
+  try {
+    return fs.readFileSync(path.join(P.work, `narr-${c.id}.hash`), "utf-8").trim() === narrationHash(plan, c);
+  } catch {
+    return false;
+  }
+}
+
 export async function narrate(storageRoot: string, plan: ShortPlan, opts: NarrateOptions = {}): Promise<NarrationResult[]> {
   if (plan.narration.mode !== "tts") return [];
   const provider = resolveProvider(opts);
