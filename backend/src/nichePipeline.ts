@@ -61,7 +61,7 @@ const AnchorSchema = z.object({
   gender: z.enum(["male", "female", "neutral"]).nullish().transform((v) => v ?? undefined),
 });
 
-const BriefSchema = z.object({
+export const BriefSchema = z.object({
   promise: z.string().min(10),
   audience: z.string().default("general audience"),
   subjectMode: z.enum(["subject", "place", "character", "cast", "mixed", "none"]),

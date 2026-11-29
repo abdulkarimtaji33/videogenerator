@@ -84,6 +84,18 @@ const SCRIPT_RULES = [
   "- continuesPrevious: true when the shot is the same scene as the previous one (the camera keeps moving through the same place), false when it cuts to a new scene.",
 ].join("\n");
 
+/** Rules for story niches (structure "story": character_series, anime_story): a short animated story, not a fact explainer. */
+const STORY_RULES = [
+  "Line rules (spoken by a synthetic voice at about 2.4 words a second with a short pause at the start; each shot is 8 seconds, so at most 15 words and at least 9 words per shot, counting every word including the hook line in shot 1):",
+  "- Plain, warm words a child understands. A line may be spoken by a character (dialogue, first person is fine) or by a narrator; one speaker or one short exchange per shot. A line must never explain what the picture already shows.",
+  "- The event that sets the whole story off (a talking object speaking, a wish being made, a discovery, a promise) MUST be shown in a shot of its own, with its cause visible on screen, not skipped or only reported afterwards. Show the cause first, then its result.",
+  "- Every shot after the first is linked to the one before by 'but' (a reversal) or 'therefore' (a consequence). NEVER 'and then'. Set the link field accordingly, and do NOT begin a line with the word 'But' or 'Therefore'. ONE new thing happens per shot.",
+  "- visual: ONE clear action in 20-45 words with ONE camera movement. Name the place and where the characters stand, so the shot is understandable with the sound off. No text, letters, numbers, signs or logos. No quotation marks. For stylised or non-human characters a close-up of a face is welcome when it shows a feeling.",
+  "- anchorKeys: the keys of the anchors visible in that shot (only keys from the brief).",
+  "- continuesPrevious: DEFAULT true. The whole story happens in ONE place and one stretch of time, so set it true for every shot unless the story really cuts to a new place or a later time. Keep every character's look, size and costume exactly the same in every shot and never move the story to a different kind of place.",
+  "- No facts are needed; factIds is an empty array.",
+].join("\n");
+
 /** Step 5: the full script. Short = one call; long-form = an outline call then one call per group of shots. */
 export function scriptPrompt(args: {
   idea: string;
@@ -108,6 +120,18 @@ export function scriptPrompt(args: {
     "5. The LAST shot, role 'loop': one short line whose last words echo the first line or first image, so a replay feels natural. No call to action, no goodbye.",
     "A Short makes ONE promise, one idea a child could repeat.",
   ].filter(Boolean);
+  const isStory = args.profile.structure === "story" && format === "short";
+  const storyStructure = [
+    `Write EXACTLY ${shotCount} shots for a vertical animated STORY Short, about ${shotCount * 8} seconds. It is a small story with a beginning, a middle and an end, not an explainer: a viewer must be able to follow it from the pictures and the lines.`,
+    `Use EXACTLY these roles, in this order: ${shortRoles(shotCount).join(", ")}.`,
+    "Story beats, in order (the roles carry them):",
+    "1. Shot 1, role 'hook': the SETUP. Show the main character(s) in ONE specific named place, wanting or doing something. Its narration is the hook line exactly as given. Do not tease the answer.",
+    shotCount >= 5 ? "2. Shot 2, role 'foreshadow': the INCITING EVENT. Something unusual happens in front of the characters and they notice it and react." : "",
+    `${shotCount >= 5 ? "3" : "2"}. Body shots, role 'body': the choice and its complication. The characters decide something (a wish, a bet, a dare) and its funny or dramatic consequence unfolds, each shot caused by the one before ('therefore') or reversed by it ('but'). Open one question early (loopOpened) and answer it before the payoff (loopClosed on the closing shot).`,
+    `${shotCount >= 5 ? "4" : "3"}. The shot before the last, role 'payoff': the TWIST. A surprise that recasts what we saw (the cause of the trouble turns out to be something else, or the solution was already there). It must differ from the opening and must not just repeat the problem.`,
+    "5. The LAST shot, role 'loop': a warm, clear ENDING (the characters changed, learned something or are together), with a small callback to the opening image. It is an ending, not a restart: do not set up another story.",
+    "One story, one promise, one idea a child could retell.",
+  ].filter(Boolean);
   const longStructure = [
     `Write EXACTLY ${shotCount} shots for a long video, about ${Math.round((shotCount * 8) / 60)} minutes. Shots belong to beats of 45-90 seconds (6-11 shots); give every shot of a beat the same 'beat' number (starting at 1).`,
     "Structure: shots 1-4 are the hook anatomy: shot 1 role 'hook' (the hook line exactly, then the striking visual); shot 2 states the title's promise in one sentence; shot 3 adds stakes or opens the first loop (loopOpened); shot 4 bridges into the body.",
@@ -116,10 +140,10 @@ export function scriptPrompt(args: {
   ];
   return {
     system: [
-      "You write the script of a faceless YouTube video that holds attention. " + JSON_ONLY,
+      (isStory ? "You write the script of a short animated story for a vertical video, with characters, a clear plot and an ending. " : "You write the script of a faceless YouTube video that holds attention. ") + JSON_ONLY,
       'Shape: {"shots": [{"index": 1, "role": "hook"|"foreshadow"|"body"|"rehook"|"side_story"|"payoff"|"loop"|"bridge", "link": "but"|"therefore"|null, "narration": string, "visual": string, "anchorKeys": string[], "continuesPrevious": boolean, "beat": number, "loopOpened": string?, "loopClosed": string?, "factIds": number[]}]}',
-      ...(format === "short" ? shortStructure : longStructure),
-      SCRIPT_RULES,
+      ...(format === "short" ? (isStory ? storyStructure : shortStructure) : longStructure),
+      isStory ? STORY_RULES : SCRIPT_RULES,
       "The first shot has link null.",
     ].join("\n"),
     user: [
