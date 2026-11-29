@@ -14,6 +14,8 @@ export interface CaptionOptions {
   keywords?: Set<string>;
   /** ASS colour of the keyword accent (default gold). */
   accent?: string;
+  /** The word being spoken is the highlighted one (the classic style's moving gold), even when keywords are given. Keywords then only matter for the pop, karaoke and slam styles. */
+  followSpeech?: boolean;
 }
 
 /** Normal form used to match keywords: lower case letters and digits only. */
@@ -195,7 +197,7 @@ export function buildAss(words: Word[], o: CaptionOptions & { style?: CaptionSty
     const text = chunk
       .map((w, j) => {
         // With keywords: one accent word per group, no moving highlight and no bounce.
-        if (o.keywords && o.keywords.size) return `{\\1c${j === kw ? o.accent ?? GOLD : WHITE}}${esc(w.word)}`;
+        if (o.keywords && o.keywords.size && !o.followSpeech) return `{\\1c${j === kw ? o.accent ?? GOLD : WHITE}}${esc(w.word)}`;
         const a = ms(w.start - t0);
         const b = ms((chunk[j + 1]?.start ?? w.end) - t0);
         return `{\\1c${WHITE}\\t(${a},${a + 1},\\1c${GOLD})\\t(${b},${b + 1},\\1c${WHITE})}${esc(w.word)}`;

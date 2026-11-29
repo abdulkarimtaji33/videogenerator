@@ -54,7 +54,17 @@ export interface BuildResult {
   ass?: string;
 }
 
-export async function buildShort(storageRoot: string, plan: ShortPlan, outName?: string): Promise<BuildResult> {
+/** Callbacks for the progress view; all optional. */
+export interface BuildHooks {
+  /** A lap of the assembly finished ("edited picture built" ...), with the milliseconds since the start. */
+  onLap?: (step: string, ms: number) => void;
+  /** Seconds of the picture built so far, and its total length. */
+  onPicture?: (outSeconds: number, total: number) => void;
+  /** Seconds of the final encode written so far, and its total length. */
+  onEncode?: (outSeconds: number, total: number) => void;
+}
+
+export async function buildShort(storageRoot: string, plan: ShortPlan, outName?: string, hooks: BuildHooks = {}): Promise<BuildResult> {
   const P = runPaths(storageRoot, plan.id);
   const { W, H } = dims(plan.aspect);
   const vertical = plan.aspect === "9:16";
@@ -73,7 +83,10 @@ export async function buildShort(storageRoot: string, plan: ShortPlan, outName?:
   const words: Word[] = [];
   let t = 0;
   const t0 = Date.now();
-  const lap = (step: string) => logger.info("assemble", { plan: plan.id, step, ms: Date.now() - t0 });
+  const lap = (step: string) => {
+    logger.info("assemble", { plan: plan.id, step, ms: Date.now() - t0 });
+    hooks.onLap?.(step, Date.now() - t0);
+  };
 
   for (let idx = 0; idx < plan.clips.length; idx++) {
     const clip = plan.clips[idx];
@@ -149,7 +162,7 @@ export async function buildShort(storageRoot: string, plan: ShortPlan, outName?:
 
   if (E) {
     lap("clips and narration prepared");
-    const r = await finishEdited({ P, plan, edit: E, W, H, vertical, useNarr, vList, aList, narrDur, rawWords, warnings, lap, outName });
+    const r = await finishEdited({ P, plan, edit: E, W, H, vertical, useNarr, vList, aList, narrDur, rawWords, warnings, lap, outName, hooks });
     return r;
   }
 
@@ -209,7 +222,7 @@ export async function buildShort(storageRoot: string, plan: ShortPlan, outName?:
   // Pass 2: encode with the measured values (linear loudness correction).
   const outFile = path.join(P.final, `${outName || plan.id}.mp4`);
   const second = `:measured_I=${meas.input_i}:measured_TP=${meas.input_tp}:measured_LRA=${meas.input_lra}:measured_thresh=${meas.input_thresh}:offset=${meas.target_offset}:linear=true`;
-  await ff([...inputs, "-filter_complex", loud(second), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-maxrate", vertical ? "10M" : "14M", "-bufsize", vertical ? "20M" : "28M", "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", "-r", "30", "-g", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", String(t), "-movflags", "+faststart", outFile], { cwd: P.work });
+  await ff([...inputs, "-filter_complex", loud(second), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-maxrate", vertical ? "10M" : "14M", "-bufsize", vertical ? "20M" : "28M", "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", "-r", "30", "-g", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", String(t), "-movflags", "+faststart", outFile], { cwd: P.work, onProgress: hooks.onEncode ? (sec) => hooks.onEncode?.(sec, t) : undefined });
 
   lap("final encode done");
   const info = await probe(outFile);

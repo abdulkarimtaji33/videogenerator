@@ -1,10 +1,13 @@
 import { Router } from "express";
+import fs from "fs";
+import path from "path";
 import { query } from "../db";
 import { enqueue, enqueueVideoOnce } from "../jobs/queue";
 import { asyncHandler } from "../asyncHandler";
 import { AppError } from "../errors";
 import { IMAGE_PROVIDER_IDS } from "../images/settings";
 import { isLanguage } from "../providers/voices";
+import { liveProgress } from "../progress/tracker";
 import {
   MAX_IMAGE_REGENERATIONS,
   DEFAULT_SHOT_DURATION_SECONDS,
@@ -106,10 +109,32 @@ projectsRouter.get(
   })
 );
 
+// Light endpoint for the progress panel: only the progress and the stage, so polling it every 2 s stays cheap.
+projectsRouter.get(
+  "/:id/progress",
+  asyncHandler(async (req, res) => {
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) throw new AppError("invalid project id", 400);
+    const [row] = await query<any[]>("SELECT status, stage, error_message, progress_json, final_video_path, qa_status FROM projects WHERE id = ?", [projectId]);
+    if (!row) throw new AppError("project not found", 404);
+    res.json({ status: row.status, stage: row.stage, error_message: row.error_message, final_video_path: row.final_video_path, qa_status: row.qa_status, progress: liveProgress(projectId) ?? parseJson(row.progress_json) });
+  })
+);
+
 function parseJson<T>(raw: unknown): T | null {
   if (typeof raw !== "string" || !raw) return null;
   try {
     return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** The narration of a shot once it has been made (served at /api/media/<path>), else null: lets the page show "voice ready" while other clips are still being made. */
+function voiceFileOf(projectId: number, shotNumber: number): string | null {
+  const rel = `shorts/project-${projectId}/work/narr-shot-${shotNumber}.mp3`;
+  try {
+    return fs.existsSync(path.join(process.cwd(), "storage", rel)) && fs.existsSync(path.join(process.cwd(), "storage", `shorts/project-${projectId}/work/words-shot-${shotNumber}.json`)) ? rel : null;
   } catch {
     return null;
   }
@@ -131,6 +156,11 @@ export function projectView(project: any, shots: any[], anchors: any[]) {
     imageFallback: !!project.image_fallback,
     edit: parseJson(project.edit_json),
     editReview: parseJson(project.edit_review_json),
+    qaReport: parseJson(project.qa_report),
+    planReview: parseJson(project.plan_review_json),
+    // The live state of this process when there is one (fresher than the saved copy, which is written every 2 s), else the saved copy.
+    progress: liveProgress(project.id) ?? parseJson(project.progress_json),
+    progress_json: undefined,
     anchors: anchors.map((a) => ({
       key: a.key,
       kind: a.kind,
@@ -141,7 +171,7 @@ export function projectView(project: any, shots: any[], anchors: any[]) {
       imageProviderUsed: a.image_provider_used ?? null,
       imageMs: a.image_ms ?? null,
     })),
-    shots: shots.map((s) => ({ ...s, anchor_keys: parseJson<string[]>(s.anchor_keys) ?? [], imageProviderUsed: s.image_provider_used ?? null, imageMs: s.image_ms ?? null })),
+    shots: shots.map((s) => ({ ...s, anchor_keys: parseJson<string[]>(s.anchor_keys) ?? [], imageProviderUsed: s.image_provider_used ?? null, imageMs: s.image_ms ?? null, voicePath: voiceFileOf(project.id, s.shot_number) })),
   };
 }
 

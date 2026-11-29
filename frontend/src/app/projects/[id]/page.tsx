@@ -12,6 +12,7 @@ import PipelineStepper from "@/components/PipelineStepper";
 import ShotCard from "@/components/ShotCard";
 import EditPlanPanel from "@/components/EditPlanPanel";
 import { providerLabel } from "@/components/ProviderBadge";
+import ProgressPanel from "@/components/ProgressPanel";
 import NicheStepper, { nicheProgressPercent } from "@/components/NicheStepper";
 import { AnchorsPanel, BriefPanel, HookPanel, PublishPanel, ReviewPanel, ScriptPanel, SeoPanel, ThumbnailsPanel } from "@/components/NichePanels";
 
@@ -144,7 +145,7 @@ export default function ProjectPage() {
       setLoadError(null);
       failuresRef.current = 0;
       setNotFound(false);
-      statusRef.current = TERMINAL_STATUSES.has(data.status) && (data.shots.some((s) => SHOT_BUSY_STATUSES.has(s.status)) || isStageRunning(data.stage) || data.publish_status === "publishing")
+      statusRef.current = TERMINAL_STATUSES.has(data.status) && (data.shots.some((s) => SHOT_BUSY_STATUSES.has(s.status)) || isStageRunning(data.stage) || data.progress?.active === true || data.publish_status === "publishing")
         ? "shots-busy"
         : data.status;
     } catch (err) {
@@ -236,14 +237,15 @@ export default function ProjectPage() {
     );
   }
 
-  const videoRunning = isVideoStageRunning(project.stage);
+  const videoRunning = isVideoStageRunning(project.stage) || (project.progress?.active === true && project.progress.kind === "video");
   const isNiche = Boolean(project.niche || project.brief || project.seo || project.script);
   const isError = project.status === "error" || (isNiche && project.stage === "video failed");
-  const isRunning = !isError && (!TERMINAL_STATUSES.has(project.status) || isStageRunning(project.stage));
+  const isRunning = !isError && (!TERMINAL_STATUSES.has(project.status) || isStageRunning(project.stage) || project.progress?.active === true);
   const doneShots = project.shots.filter((s) => s.status === "done").length;
   const progressPercent = isNiche ? nicheProgressPercent(project.stage) : computeProgressPercent(project);
-  const planReady = project.stage === "plan ready" && !project.final_video_path;
-  const stageBusy = isStageRunning(project.stage);
+  const needsFixes = project.stage === "plan needs fixes" && !project.final_video_path;
+  const planReady = (project.stage === "plan ready" || needsFixes) && !project.final_video_path;
+  const stageBusy = isStageRunning(project.stage) || project.progress?.active === true;
   const isLong = project.format === "long";
 
   return (
@@ -279,7 +281,11 @@ export default function ProjectPage() {
       </div>
 
       <div className="rounded-2xl border border-border bg-surface p-5 shadow-card sm:p-6">
-        {isNiche ? <NicheStepper stage={project.stage} failed={isError} hasVideo={Boolean(project.final_video_path)} /> : <PipelineStepper project={project} />}
+        {project.progress ? null : isNiche ? <NicheStepper stage={project.stage} failed={isError} hasVideo={Boolean(project.final_video_path)} /> : <PipelineStepper project={project} />}
+        {project.progress ? (
+          <ProgressPanel progress={project.progress} />
+        ) : (
+          <>
         <div
           className="mt-5 h-1 w-full overflow-hidden rounded-full bg-surface-muted"
           role="progressbar"
@@ -302,6 +308,8 @@ export default function ProjectPage() {
             </span>
           )}
         </div>
+          </>
+        )}
       </div>
 
       {(project.status === "done" || planReady) && project.shots.length > 0 && (
@@ -309,7 +317,12 @@ export default function ProjectPage() {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold text-foreground">Make the video</h2>
-              {planReady && <p className="mt-1 text-sm text-foreground">The plan is written and no clips have been spent yet. Review the panels below, then start the video.</p>}
+              {needsFixes && (
+                <p className="mt-1 rounded-lg border border-accent/40 bg-accent-soft px-3 py-2 text-sm text-foreground" role="alert">
+                  The plan review left problems open, so the video was not started. {project.error_message} You can still make the video as it is.
+                </p>
+              )}
+              {planReady && !needsFixes && <p className="mt-1 text-sm text-foreground">The plan is written and no clips have been spent yet. Review the panels below, then start the video.</p>}
               <p className="mt-1 text-sm text-muted-foreground">
                 One click makes every clip on Veoframe, adds the narrator&apos;s voice and captions, balances the sound and checks quality. You can also make a clip at a time from each shot below.
               </p>

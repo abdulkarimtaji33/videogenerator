@@ -13,21 +13,40 @@ export interface RunResult {
   stderr: string;
 }
 
-export function run(bin: string, args: string[], opts: { cwd?: string } = {}): Promise<RunResult> {
+export function run(bin: string, args: string[], opts: { cwd?: string; onStdout?: (chunk: string) => void } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd: opts.cwd, windowsHide: true });
     let stdout = "";
     let stderr = "";
-    p.stdout.on("data", (d) => (stdout += d));
+    p.stdout.on("data", (d) => {
+      if (opts.onStdout) opts.onStdout(String(d));
+      else stdout += d;
+    });
     p.stderr.on("data", (d) => (stderr += d));
     p.on("error", reject);
     p.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
   });
 }
 
-/** Runs ffmpeg and throws with the tail of stderr when it fails. */
-export async function ff(args: string[], opts: { cwd?: string } = {}): Promise<RunResult> {
-  const r = await run(FFMPEG, ["-hide_banner", "-y", ...args], opts);
+/** Seconds of output ffmpeg has written, read from the "-progress" lines it prints ("out_time_us=1234567"); null for other lines. Pure, so it is tested. */
+export function outSecondsFrom(chunk: string): number | null {
+  let last: number | null = null;
+  for (const m of chunk.matchAll(/out_time_(?:us|ms)=(\d+)/g)) last = Number(m[1]) / 1_000_000;
+  return last;
+}
+
+/** Runs ffmpeg and throws with the tail of stderr when it fails. `onProgress` gets the seconds of output written so far. */
+export async function ff(args: string[], opts: { cwd?: string; onProgress?: (outSeconds: number) => void } = {}): Promise<RunResult> {
+  const progress = opts.onProgress ? ["-progress", "pipe:1", "-nostats"] : [];
+  const r = await run(FFMPEG, ["-hide_banner", "-y", ...progress, ...args], {
+    cwd: opts.cwd,
+    onStdout: opts.onProgress
+      ? (chunk) => {
+          const sec = outSecondsFrom(chunk);
+          if (sec !== null) opts.onProgress?.(sec);
+        }
+      : undefined,
+  });
   if (r.code !== 0) throw new Error(`ffmpeg failed (exit ${r.code}): ${r.stderr.slice(-1800)}`);
   return r;
 }

@@ -22,7 +22,7 @@ import {
 } from "../edit/filters";
 import type { EditPlan } from "../edit/types";
 import { ensureFont } from "../media/fonts";
-import type { BuildResult, LoudnessMeasure, RunPaths } from "./assemble";
+import type { BuildHooks, BuildResult, LoudnessMeasure, RunPaths } from "./assemble";
 import { buildAss } from "./captions";
 import { FFMPEG, ff, probe, run } from "./ffmpeg";
 import type { ShortPlan } from "./plan";
@@ -43,6 +43,7 @@ export interface EditCtx {
   warnings: string[];
   lap: (step: string) => void;
   outName?: string;
+  hooks?: BuildHooks;
 }
 
 const inputsOf = (files: string[]) => files.flatMap((f) => ["-i", f]);
@@ -58,7 +59,7 @@ export async function finishEdited(c: EditCtx): Promise<BuildResult> {
   // ---- picture: eased punch-ins, hard-cut runs and xfades in one H.264 pass (stream copy when nothing needs it)
   if (needsVideoGraph(E.beats)) {
     const vg = buildVideoGraph(E.beats, clipSecs, W, H);
-    await ff([...inputsOf(c.vList), "-filter_complex", vg.graph, "-map", `[${vg.label}]`, "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-r", "30", "-pix_fmt", "yuv420p", "-t", String(T), "video.mp4"], { cwd: P.work });
+    await ff([...inputsOf(c.vList), "-filter_complex", vg.graph, "-map", `[${vg.label}]`, "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-r", "30", "-pix_fmt", "yuv420p", "-t", String(T), "video.mp4"], { cwd: P.work, onProgress: c.hooks?.onPicture ? (sec) => c.hooks?.onPicture?.(sec, T) : undefined });
   } else {
     fs.writeFileSync(path.join(P.work, "list-v.txt"), c.vList.map((f) => `file '${f}'`).join("\n"));
     await ff(["-f", "concat", "-safe", "0", "-i", "list-v.txt", "-c", "copy", "video.mp4"], { cwd: P.work });
@@ -98,6 +99,8 @@ export async function finishEdited(c: EditCtx): Promise<BuildResult> {
       height: H,
       keywords: new Set(pickKeywordWords(words, per).filter(Boolean)),
       accent: E.style.accent,
+      // The highlighted word is the one being spoken (a pre-picked keyword looked random and did not follow the voice).
+      followSpeech: process.env.CAPTION_FOLLOW_SPEECH !== "off",
     }).replace("Arial Black", font.name);
     captionsFile = path.join(P.work, "captions.ass");
     fs.writeFileSync(captionsFile, ass);
@@ -151,7 +154,7 @@ export async function finishEdited(c: EditCtx): Promise<BuildResult> {
   const second = `:measured_I=${meas.input_i}:measured_TP=${meas.input_tp}:measured_LRA=${meas.input_lra}:measured_thresh=${meas.input_thresh}:offset=${meas.target_offset}:linear=true`;
   await ff(
     [...inputs, "-filter_complex", `${picture};${audio(second)}`, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-maxrate", vertical ? "10M" : "14M", "-bufsize", vertical ? "20M" : "28M", "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", ...COLOR_TAG_ARGS, "-r", "30", "-g", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", String(T), "-movflags", "+faststart", outFile],
-    { cwd: P.work }
+    { cwd: P.work, onProgress: c.hooks?.onEncode ? (sec) => c.hooks?.onEncode?.(sec, T) : undefined }
   );
   c.lap("final encode done");
   const info = await probe(outFile);

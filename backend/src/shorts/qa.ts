@@ -35,9 +35,14 @@ export interface QaOptions {
   ass?: string | null;
   /** Caption words on the final timeline (enables cps). */
   words?: Word[] | null;
+  /** Seconds of speech in the video (enables speech_coverage: a video that is mostly quiet drone loses viewers). */
+  speechSeconds?: number;
   /** Long-form video: the 60 s Shorts limit does not apply. Defaults to plan.format === "long". */
   long?: boolean;
 }
+
+/** A video with less speech than this is mostly quiet drone (project 16 had 45%). */
+export const MIN_SPEECH_SHARE = 0.65;
 
 /** Checks that need no ffmpeg: caption position and reading speed, effect density, transition kinds, clean end. */
 export function editQaChecks(o: QaOptions & { duration: number }): QaCheck[] {
@@ -66,6 +71,10 @@ export function editQaChecks(o: QaOptions & { duration: number }): QaCheck[] {
     // Social captions follow the speaker word by word, so a few fast phrases are normal; fail only when many groups are too fast.
     const groups = chunkWords(o.words, 3).length || 1;
     add("cps", bad.length / groups <= 0.3, bad.length ? `${bad.length} of ${groups} caption group(s) faster than ${MAX_CPS} characters per second` : `captions within ${MAX_CPS} characters per second`);
+  }
+  if (o.speechSeconds !== undefined && o.duration > 0) {
+    const share = o.speechSeconds / o.duration;
+    add("speech_coverage", share >= MIN_SPEECH_SHARE, `speech covers ${Math.round(share * 100)}% of the video (want at least ${Math.round(MIN_SPEECH_SHARE * 100)}%)`);
   }
   if (o.edit) {
     const v = sfxGapViolations(sfxEvents(o.edit).map((e) => ({ kind: e.kind, at: e.at })));

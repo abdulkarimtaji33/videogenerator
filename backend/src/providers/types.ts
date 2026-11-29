@@ -8,6 +8,8 @@ export interface ClipRequest {
   /** storage/shorts/<planId> */
   runDir: string;
   model?: string;
+  /** What the provider is doing now ("Rendering on Flow: 40%"), for the progress view. */
+  onStatus?: (message: string) => void;
 }
 
 export interface ClipResult {

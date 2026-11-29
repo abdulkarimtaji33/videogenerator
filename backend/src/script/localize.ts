@@ -18,7 +18,23 @@ type Ask = (system: string, user: string) => Promise<string>;
  * Most spoken words one 8 s shot can carry. Measured with the Edge voices: Urdu about 2.7 words a second, Hindi about 2.1,
  * with a short pause at the start of the shot.
  */
-export const maxSpokenWords = (lang: LanguageId): number => (lang === "hi" ? 14 : lang === "ur" ? 17 : 15);
+export const maxSpokenWords = (lang: LanguageId, provider: "edge" | "voicestudio" = defaultProvider()): number => {
+  if (provider === "edge") return lang === "hi" ? 14 : lang === "ur" ? 17 : 15;
+  // VoiceStudio speaks about 3.4 words a second (measured on project 16: 3.5), so one 8 s shot carries about two lines
+  // of dialogue; the room is the shot minus the 0.8 s lead-in and the 0.6 s the clip keeps after the speech.
+  return Math.floor(SPEECH_RATE.voicestudio[lang] * (SHOT_ROOM_SECONDS - 0.6));
+};
+/** Words per second of the speech, per provider and language (measured with scripts/speech-rate.ts). */
+export const SPEECH_RATE: { voicestudio: Record<LanguageId, number> } = { voicestudio: { en: 3.0, hi: 3.3, ur: 3.6 } };
+const SHOT_ROOM_SECONDS = 7.2;
+export function defaultProvider(): "edge" | "voicestudio" {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require("../voice/settings").readVoiceSettings().provider === "voicestudio" ? "voicestudio" : "edge";
+  } catch {
+    return "edge";
+  }
+}
 /** Kept for callers that only need the Urdu limit. */
 export const MAX_SPOKEN_WORDS = maxSpokenWords("ur");
 

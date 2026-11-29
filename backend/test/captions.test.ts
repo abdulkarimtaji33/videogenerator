@@ -44,3 +44,21 @@ describe("SRT captions", () => {
     expect(srt).toContain("00:00:14,250 --> 00:00:14,750\nThree");
   });
 });
+
+import { buildAss as buildAssFollow } from "../src/shorts/captions";
+describe("captions follow the spoken word", () => {
+  const words = [
+    { word: "ek", start: 0, end: 0.3 },
+    { word: "jaadui", start: 0.3, end: 0.8 },
+    { word: "lalten", start: 0.8, end: 1.3 },
+  ];
+  it("with followSpeech the gold moves with the voice even when keywords are given", () => {
+    const ass = buildAssFollow(words, { wordsPerChunk: 3, fontSize: 92, marginBottom: 672, keywords: new Set(["jaadui"]), accent: "&H0000FF00&", followSpeech: true });
+    expect(ass).toContain("\\t("); // timed colour changes, one per word
+    expect(ass).not.toMatch(/&H0000FF00&/); // the pre-picked accent is not used
+  });
+  it("without it the pre-picked keyword keeps its accent (the older look)", () => {
+    const ass = buildAssFollow(words, { wordsPerChunk: 3, fontSize: 92, marginBottom: 672, keywords: new Set(["jaadui"]), accent: "&H0000FF00&" });
+    expect(ass).toMatch(/&H0000FF00&/);
+  });
+});

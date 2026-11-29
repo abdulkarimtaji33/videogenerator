@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Shot } from "@/types";
-import { imageUrl, updateShotDuration, regenerateShotImage, generateShotVideo, ApiError } from "@/lib/api";
+import { imageUrl, finalVideoUrl, updateShotDuration, regenerateShotImage, generateShotVideo, ApiError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import StatusBadge from "./StatusBadge";
 import CopyableBlock from "./CopyableBlock";
@@ -162,6 +162,24 @@ export default function ShotCard({ projectId, shot }: { projectId: number; shot:
               </span>
             ))}
           </div>
+        )}
+
+        {(shot.video_path || shot.voicePath || shot.image_path) && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="What is ready for this shot">
+            {[
+              ["image", Boolean(shot.image_path)],
+              ["clip", Boolean(shot.video_path)],
+              ["voice", Boolean(shot.voicePath)],
+            ].map(([label, ready]) => (
+              <span key={String(label)} className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${ready ? "bg-success-soft text-success" : "bg-surface-muted text-muted-foreground"}`}>
+                {ready ? "✓" : "…"} {label}
+              </span>
+            ))}
+          </div>
+        )}
+        {shot.voicePath && (
+          // eslint-disable-next-line jsx-a11y/media-has-caption
+          <audio className="mt-2 h-8 w-full" controls preload="none" src={finalVideoUrl(shot.voicePath)} aria-label={`Voice of shot ${shot.shot_number}`} />
         )}
 
         {shot.narration_fits === 0 || shot.narration_fits === false ? (

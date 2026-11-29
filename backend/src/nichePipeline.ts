@@ -18,7 +18,10 @@ import { geminiGenerate } from "./providers/gemini";
 import { readTextSettings } from "./text/settings";
 import { makeImage } from "./images";
 import { STORAGE_ROOT } from "./pipeline";
-import { anchorImagePrompt, briefPrompt, buildVideoPrompt, expandBeatsPrompt, outlinePrompt, scriptPrompt, shortRoles, shotImagePrompt } from "./prompts";
+import { anchorCheckEnabled, checkAnchorImage } from "./images/anchorCheck";
+import { logger } from "./log";
+import { planSteps, progressOf } from "./progress/tracker";
+import { anchorImagePrompt, lookKind, briefPrompt, buildVideoPrompt, expandBeatsPrompt, outlinePrompt, scriptPrompt, shortRoles, shotImagePrompt } from "./prompts";
 import { reviewAndFixScript } from "./script/review";
 import { reviewPlan } from "./script/planReview";
 import { parseSeo, seoCheck, seoPrompt } from "./seo/seo";
@@ -61,6 +64,7 @@ const AnchorSchema = z.object({
   name: z.string().min(1),
   lockedFeatures: z.string().default(""),
   needsReference: z.boolean().default(true),
+  scale: z.string().nullish().transform((v) => (v ? v.trim().slice(0, 120) : undefined)),
   gender: z.enum(["male", "female", "neutral"]).nullish().transform((v) => v ?? undefined),
 });
 
@@ -267,9 +271,14 @@ export async function fitNarration(script: Script, hookLine: string, ask: Ask = 
 
 async function setStage(projectId: number, stage: string, error: string | null = null) {
   await query("UPDATE projects SET stage = ?, error_message = ? WHERE id = ?", [stage, error, projectId]);
+  // The step list on the project page: a stage that is one of its steps starts that step (and ends the one before).
+  const p = progressOf(projectId);
+  if (stage === "plan ready" || stage === "plan needs fixes") p.finish(true);
+  else p.begin(stage);
 }
 
 async function fail(projectId: number, message: string) {
+  progressOf(projectId).finish(false, message.slice(0, 200));
   await query("UPDATE projects SET status = 'error', stage = 'plan failed', error_message = ? WHERE id = ?", [message.slice(0, 500), projectId]);
 }
 
@@ -351,9 +360,12 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
       await query("DELETE FROM shots WHERE project_id = ?", [projectId]);
     }
     await query("UPDATE projects SET status = 'shots', aspect = ?, error_message = NULL WHERE id = ?", [format === "short" ? "9:16" : "16:9", projectId]);
+    await progressOf(projectId).start("plan", planSteps({ localized: language !== "en", planReview: process.env.PLAN_REVIEW === "on", shots: Math.ceil(lengthSeconds / SHOT_SECONDS) }));
 
     let brief: CreativeBrief;
     let finalScript: Script;
+    /** Problems the plan review left open (PLAN_REVIEW_GATE=block stops before the paid clips when there are any). */
+    let gateIssues: string[] = [];
     if (resumed) {
       brief = resumed.brief;
       finalScript = resumed.script;
@@ -384,7 +396,7 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
 
       // 4. SEO packaging (titles, description, tags, thumbnail concepts)
       await setStage(projectId, "seo");
-      const sp = seoPrompt({ idea, brief, hookLine: hook.line, facts });
+      const sp = seoPrompt({ idea, brief, hookLine: hook.line, facts, language });
       let seo: SeoPackage | null = null;
       try {
         seo = parseSeo(await generateText(sp.system, sp.user));
@@ -460,6 +472,7 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
           feedback = reasons.join("\n");
           continue;
         }
+        gateIssues = pr.report.unavailable ? [] : pr.report.remaining.filter((i) => i.severity === "block" || i.severity === "fix").map((i) => `${i.shot ? `shot ${i.shot}: ` : ""}${i.problem}`);
       }
       break;
       }
@@ -471,6 +484,9 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
     const anchorPaths = new Map<string, string>();
     const doneAnchors = await query<any[]>("SELECT `key`, image_path FROM anchors WHERE project_id = ? AND image_path IS NOT NULL", [projectId]);
     const haveAnchor = new Map(doneAnchors.filter((r) => fs.existsSync(path.join(STORAGE_ROOT, r.image_path))).map((r) => [r.key as string, r.image_path as string]));
+    const tr = progressOf(projectId);
+    tr.begin("anchors", { total: Math.max(1, brief.anchors.length) });
+    let anchorsDone = 0;
     await mapWithConcurrency(brief.anchors, IMAGE_CONCURRENCY, async (a) => {
       const prompt = anchorImagePrompt(a, brief);
       // A finished picture from an interrupted run is kept (resume): only missing ones are made.
@@ -484,10 +500,24 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
       );
       // Every anchor gets a reference image, whatever the model's needsReference hint says: without it the shot images
       // are generated from text alone and the subject drifts between shots.
-      const made = await makeImage({ prompt, size, provider: project.image_provider, fallback: !!project.image_fallback });
-      const rel = saveBuffer(projectId, `anchor-${a.key}.png`, made.buffer);
+      let made = await makeImage({ prompt, size, provider: project.image_provider, fallback: !!project.image_fallback });
+      let rel = saveBuffer(projectId, `anchor-${a.key}.png`, made.buffer);
+      // A vision check of the reference against what the brief locked (ANCHOR_CHECK=on): one new image when it is wrong. It never stops the run.
+      if (anchorCheckEnabled()) {
+        try {
+          const v = await checkAnchorImage({ file: path.join(STORAGE_ROOT, rel), anchor: a, brief, wantStyle: lookKind(brief) });
+          if (!v.ok) {
+            logger.warn("anchor image does not match its description; making it again", { projectId, anchor: a.key, reason: v.reason });
+            made = await makeImage({ prompt: `${prompt} It must NOT look like this: ${v.reason}.`, size, provider: project.image_provider, fallback: !!project.image_fallback });
+            rel = saveBuffer(projectId, `anchor-${a.key}.png`, made.buffer);
+          }
+        } catch (e) {
+          logger.warn("anchor check could not run", { projectId, anchor: a.key, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
       anchorPaths.set(a.key, rel);
       await query("UPDATE anchors SET image_path = ?, status = 'done', image_provider_used = ?, image_ms = ? WHERE project_id = ? AND `key` = ?", [rel, made.provider, made.ms, projectId, a.key]);
+      tr.tick("anchors", ++anchorsDone, { note: `${anchorsDone} of ${brief.anchors.length} images` });
     });
     // The first character anchor also fills the old character columns, so old views of the project still work.
     const firstChar = brief.anchors.find((a) => a.kind === "character") ?? brief.anchors[0];
@@ -539,27 +569,39 @@ async function runNichePipelineInner(projectId: number): Promise<void> {
       );
       shotIds.push(r.insertId as number);
     }
+    tr.begin("shots", { total: Math.max(1, finalScript.shots.length) });
+    let shotsDone = 0;
+    const shotTick = () => tr.tick("shots", ++shotsDone, { note: `${shotsDone} of ${finalScript.shots.length} images` });
     await mapWithConcurrency(finalScript.shots, IMAGE_CONCURRENCY, async (s, i) => {
-      if (existing[i]?.image_path && fs.existsSync(path.join(STORAGE_ROOT, existing[i].image_path))) return; // already made before the interruption
+      if (existing[i]?.image_path && fs.existsSync(path.join(STORAGE_ROOT, existing[i].image_path))) return shotTick(); // already made before the interruption
       const refs = s.anchorKeys.map((k) => anchorPaths.get(k)).filter(Boolean).map((p) => path.join(STORAGE_ROOT, p as string));
       const prompt = shotImagePrompt(s, brief);
       try {
         const made = await makeImage({ prompt, size, refs, provider: project.image_provider, fallback: !!project.image_fallback });
         const rel = saveBuffer(projectId, `shot-${s.index}.png`, made.buffer);
         await query("UPDATE shots SET image_path = ?, status = 'done', image_provider_used = ?, image_ms = ?, error_message = NULL WHERE id = ?", [rel, made.provider, made.ms, shotIds[i]]);
+        shotTick();
       } catch (err) {
         console.error("shot image failed:", err);
         const msg = err instanceof Error ? err.message : "";
         await query("UPDATE shots SET status = 'error', error_message = ? WHERE id = ?", [(msg && /FLUX|image/i.test(msg) ? msg : "Image generation failed. Please try again.").slice(0, 400), shotIds[i]]);
+        tr.event("error", `shot ${s.index}: image failed`);
+        shotTick();
       }
     });
 
     const clips = finalScript.shots.length;
     await query("UPDATE projects SET status = 'done', cost_estimate_json = ? WHERE id = ?", [JSON.stringify({ clips, minutes: Math.round(clips * 2 + 5) }), projectId]);
-    await setStage(projectId, "plan ready");
+    // The gate: a plan that still has "fix" or "block" problems must not spend paid clips. It waits for a person (Continue anyway / rewrite).
+    const gated = (process.env.PLAN_REVIEW_GATE || "block") === "block" && gateIssues.length > 0;
+    if (gated) {
+      await setStage(projectId, "plan needs fixes", `The plan review left ${gateIssues.length} problem(s) open, so no video was started: ${gateIssues.slice(0, 4).join(" | ")}`.slice(0, 500));
+    } else {
+      await setStage(projectId, "plan ready");
+    }
 
     // Full mode goes straight on to the video (clips, narration, captions, QA).
-    if (project.run_mode !== "plan") {
+    if (project.run_mode !== "plan" && !gated) {
       await enqueueVideoOnce(projectId);
     }
   } catch (err) {

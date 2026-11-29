@@ -7,11 +7,19 @@ import type { CreativeBrief, SeoPackage, VerifiedFact, VideoFormat } from "../ni
 const TITLE_MAX = 70;
 const META_WORDS_RE = /\b(update|trailer|compilation|part\s*\d+|part\s+(one|two|three|four|five)|episode\s*\d+|vlog|teaser)\b/i;
 
-export function seoPrompt(args: { idea: string; brief: CreativeBrief; hookLine: string; facts: VerifiedFact[] }): {
+/** Extra packaging rules for a video that is spoken in Hindi or Urdu (its audience searches in the native script AND in Roman letters). */
+export function languageRules(language: string | undefined): string {
+  if (language !== "hi" && language !== "ur") return "";
+  const [L, script] = language === "hi" ? ["Hindi", "Devanagari"] : ["Urdu", "Urdu (Arabic) script"];
+  return `
+- The video is spoken in ${L}. Start the description with one line in ${L} (${script}) and one line in Roman letters (Hinglish style) that restate the promise. Use at least 4 tags in ${script}, at least 4 in Roman ${L} (Hinglish), and keep the English main keyword first. One of the three titles is in Roman ${L}. Titles stay ${TITLE_MAX} characters or fewer.`;
+}
+
+export function seoPrompt(args: { idea: string; brief: CreativeBrief; hookLine: string; facts: VerifiedFact[]; language?: string }): {
   system: string;
   user: string;
 } {
-  const { idea, brief, hookLine, facts } = args;
+  const { idea, brief, hookLine, facts, language } = args;
   const isShort = brief.format === "short";
   const system = `You are a YouTube packaging editor. You write the search and click packaging for one video. Return ONLY JSON (no prose, no code fences) with exactly these keys:
 {
@@ -28,10 +36,11 @@ export function seoPrompt(args: { idea: string; brief: CreativeBrief; hookLine: 
 Rules:
 - The three titles differ in ANGLE (for example curiosity, stakes, direct promise), not in wording. Each title is ${TITLE_MAX} characters or fewer, has the main keyword phrase near the start, names a specific subject plus a stake or surprise, and is honest to the video.
 - Never use meta words in a title: update, trailer, compilation, part N, episode N, vlog.
+- Never use hype words that the story does not earn (shocking, insane, unbelievable, you won't believe). A gentle or funny story gets a gentle or funny title.
 - The description: the FIRST TWO LINES restate the video's promise and contain the main keyword phrase; then a short 2-3 sentence summary; then a "Sources:" section listing the given sources, one per line. Do not add hashtags to the description.
 - ${isShort ? "This is a Short: keep the description short." : "This is a long video: chapters are added later, do not invent timestamps."}
 - thumbnailConcepts: 2 or 3 concepts, each with ONE focal subject taken from the anchors, 0 to 5 words of overlay text, and high contrast. No faces unless an anchor is a character.
-- Use only facts from the list. Never invent statistics or sources.`;
+- Use only facts from the list. Never invent statistics or sources.${languageRules(language)}`;
 
   const anchors = brief.anchors.length
     ? brief.anchors.map((a) => `- ${a.key} (${a.kind}): ${a.name}. ${a.lockedFeatures}`).join("\n")

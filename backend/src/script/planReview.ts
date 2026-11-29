@@ -211,10 +211,10 @@ const REVIEW_SYSTEM = [
   "You are the editor-in-chief who approves the PLAN of a short animated video BEFORE any picture, clip or voice is made. Making media costs money and time, so find every problem now.",
   "You receive the complete plan as JSON: the idea, the brief and anchors, the hook, the title and description, and for every shot the spoken line, the caption, the speaker, what is on screen and the EXACT image prompt and video prompt that will be sent to the image and video models. You do not see media: judge the words only.",
   "Check ALL of these, shot by shot and as a whole:",
-  "1. STORY: a clear beginning, middle and end; the event that starts the story is SHOWN on screen (not skipped or only told); a real twist or payoff; an ending that lands and does not just restart; every requirement stated in the idea is met (for example 'the characters talk to each other', 'twist ending'); each shot adds ONE new thing and never only restates what was already shown; the hook is honest to the story.",
+  "1. STORY: a clear beginning, middle and end; the event that starts the story is SHOWN on screen (not skipped or only told); a real twist or payoff; an ending that lands and does not just restart; every requirement stated in the idea is met (for example 'the characters talk to each other', 'twist ending'); each shot adds ONE new thing and never only restates what was already shown; the hook is honest to the story and starts the story (a statement about a character, never a question to the viewer). ORDER: a warning, rule or promise comes BEFORE the thing it is about. The twist is SHOWN as an action with its cause visible (not a static close-up of the result) and numbers in a line match the picture. The LAST shot is a visual payoff or joke, not a line that explains the moral. No effect (sparkles, smoke) hides the main characters for a whole shot.",
   "2. CONTINUITY: one place and one stretch of time unless the idea needs more; characters, props and the style are described the same way everywhere; continuesPrevious is true only when the shot can start from the last frame of the previous one; nobody appears on screen who is not in anchorKeys and every named character is in anchorKeys.",
   "3. PROMPTS: every imagePrompt and videoPrompt is faithful to its shot's onScreen text; it names the place and the characters; one clear action and ONE camera move that fits in 8 seconds (no scene changes inside a shot); no text, letters, signs or logos requested; no speech or music requested in video prompts (voices are added separately); no contradiction with the styleBible or the anchors; no existing characters, brands or real people; the video prompt describes motion starting from the image prompt's still.",
-  "4. DIALOGUE AND LANGUAGE: the speaker of each shot matches who is on screen (or is the narrator); the line fits 8 seconds (about 15 words at most); it sounds like natural everyday spoken language of spokenLanguage, not a stiff translation; verbs agree with the speaker's gender; the Roman-letter caption is the same words as the spoken line in plain Roman letters; no English words leaking into Hindi or Urdu lines unless people really say them; the meaning in English matches the spoken line.",
+  "4. DIALOGUE AND LANGUAGE: the speaker of each shot matches who is on screen (or is the narrator); the line fits its shot (the plan says whether each line fits; do not invent a word limit); it sounds like natural everyday spoken language of spokenLanguage, not a stiff translation; verbs agree with the speaker's gender; the Roman-letter caption is the same words as the spoken line in plain Roman letters; no English words leaking into Hindi or Urdu lines unless people really say them; the meaning in English matches the spoken line.",
   "5. SAFETY AND POLICY: nothing violent, sexual, hateful, or dangerous for children; no existing franchise characters; nothing that breaks platform rules.",
   "6. TIMING: the number of shots times secondsPerShot is close to lengthSeconds.",
   "7. PACKAGING: the title and description tell the truth about this story, are not clickbait, and the tags fit.",
@@ -360,6 +360,45 @@ export function applyPatch(
   return { ctx: { ...ctx, brief, seo, script: { ...ctx.script, shots } }, changes, rejected };
 }
 
+const stripP = (w: string) => w.replace(/[.,!?।؟،"'“”]/g, "");
+
+/** Removes a word that is said twice in a row ("jaadui jaadui"). Compares without punctuation and keeps the first one. */
+function dropRepeats(text: string): string {
+  const out: string[] = [];
+  for (const w of text.trim().split(/\s+/)) {
+    if (out.length && stripP(w).length > 1 && stripP(w).toLowerCase() === stripP(out[out.length - 1]).toLowerCase()) continue;
+    out.push(w);
+  }
+  return out.join(" ");
+}
+
+/**
+ * Fixes in code what a program can fix for certain, before and after the model reviews (the model had found "jaadui jaadui"
+ * twice on project 16 and the video still went out with it): a word repeated next to itself in the line and in its caption.
+ */
+export function autoFix(ctx: PlanContext): { ctx: PlanContext; changes: string[] } {
+  const changes: string[] = [];
+  const shots = ctx.script.shots.map((s) => {
+    const next = { ...s };
+    for (const k of ["narration", "spoken", "roman"] as const) {
+      const v = next[k];
+      if (typeof v !== "string" || !v) continue;
+      const fixed = dropRepeats(v);
+      if (fixed !== v.trim()) {
+        next[k] = fixed;
+        changes.push(`shot ${s.index}: removed a repeated word from ${k}`);
+      }
+    }
+    return next;
+  });
+  return changes.length ? { ctx: { ...ctx, script: { ...ctx.script, shots } }, changes } : { ctx, changes };
+}
+
+/** Last lines that explain the moral instead of showing it ("the best wishes turn silly moments into friendship"). */
+const MORAL = /\b(moral|lesson|teaches us|reminds us|remember that|the best \w+ (is|are|turn|make)|seekh|sabak|سبق|सीख|सबक)\b/i;
+/** A hook that talks to the viewer instead of starting the story. */
+const VIEWER_HOOK = /^(ever|have you|do you|did you|why do|why does|what if|imagine|want to|kya aap|kabhi)\b/i;
+
 /** Faults a program can find for certain (so the review does not depend on the model noticing them): repeated words, wrong script, bad captions. */
 export function deterministicIssues(ctx: PlanContext): PlanIssue[] {
   const out: PlanIssue[] = [];
@@ -382,6 +421,17 @@ export function deterministicIssues(ctx: PlanContext): PlanIssue[] {
       }
     }
     if (!s.visual || s.visual.trim().length < 20) out.push({ shot: s.index, area: "prompts", severity: "block", problem: "The shot has no usable on-screen description, so its image and video prompts are empty.", fix: "Write the on-screen description (one action, the place, one camera move)." });
+  }
+  if (ctx.kind === "story") {
+    const shots = ctx.script.shots;
+    const first = shots[0];
+    if (first && VIEWER_HOOK.test((first.narration || "").trim())) {
+      out.push({ shot: first.index, area: "story", severity: "fix", problem: "The hook is a question to the viewer. A story hook is the story's first dramatic moment, said inside the story.", fix: "Rewrite the first line as a statement about what is happening to a named character, with that character moving on screen." });
+    }
+    const last = shots[shots.length - 1];
+    if (last && MORAL.test(`${last.narration} ${last.spoken ?? ""}`)) {
+      out.push({ shot: last.index, area: "story", severity: "fix", problem: "The last line explains the moral instead of showing it.", fix: "End on a visual payoff or a joke; remove the moral summary line." });
+    }
   }
   return out;
 }
@@ -407,6 +457,9 @@ export async function reviewPlan(args: PlanReviewArgs): Promise<{ ctx: PlanConte
   const report: PlanReviewReport = { enabled: true, passed: false, rounds: 0, score: 0, summary: "", remaining: [], history: [], changes: [], rejected: [] };
   try {
     for (let round = 1; round <= maxRepairs + 1; round++) {
+      const fixed = autoFix(ctx);
+      ctx = fixed.ctx;
+      report.changes.push(...fixed.changes.map((c) => `round ${round}: ${c} (in code)`));
       const pkg = buildPackage(ctx);
       const review = await args.step(args.ask, REVIEW_SYSTEM, `Here is the plan to review:\n${JSON.stringify(pkg, null, 1)}`, ReviewSchema);
       // The reviewer's own evidence can contradict its verdict (a beat it could not find): those become issues too and cap the score.
@@ -435,6 +488,9 @@ export async function reviewPlan(args: PlanReviewArgs): Promise<{ ctx: PlanConte
       if (!applied.changes.length) break;
       ctx = applied.ctx;
     }
+    const last = autoFix(ctx);
+    ctx = last.ctx;
+    report.changes.push(...last.changes.map((c) => `final: ${c} (in code)`));
     if (ctx.seo && args.ctx.seo && (ctx.seo.title !== args.ctx.seo.title || ctx.seo.description !== args.ctx.seo.description)) {
       report.seo = { title: ctx.seo.title, description: ctx.seo.description };
     }

@@ -204,7 +204,7 @@ export async function runShotDuration(projectId: number, shotId: number, duratio
 }
 
 /** Generates the video for a single shot on demand (triggered by the user from the UI). */
-export async function runShotVideo(projectId: number, shotId: number): Promise<void> {
+export async function runShotVideo(projectId: number, shotId: number, onStatus?: (message: string) => void): Promise<void> {
   const [shot] = await query<any[]>("SELECT * FROM shots WHERE id = ? AND project_id = ?", [shotId, projectId]);
   if (!shot) throw new Error(`Shot ${shotId} not found in project ${projectId}`);
   if (!shot.image_path) throw new Error("Shot has no image yet");
@@ -238,6 +238,7 @@ export async function runShotVideo(projectId: number, shotId: number): Promise<v
       aspect: niche ? (project.format === "long" ? "16:9" : "9:16") : SHOT_IMAGE_SIZE === "1536x1024" ? "16:9" : "9:16",
       referenceImage: imageAbsPath,
       runDir: projectDir(projectId),
+      onStatus,
     }, { automaticOnly: true });
     const videoPath = path.relative(STORAGE_ROOT, clip.file).replace(/\\/g, "/");
     await query("UPDATE shots SET video_path = ?, provider = ?, status = 'done', error_message = NULL WHERE id = ?", [videoPath, clip.provider, shotId]);

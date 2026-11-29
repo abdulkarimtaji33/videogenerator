@@ -52,6 +52,8 @@ export interface Shot {
   caption_text?: string | null;
   narration_en?: string | null;
   speaker?: string | null;
+  /** The finished narration of this shot (served at /api/media/...), once it exists. */
+  voicePath?: string | null;
   imageProviderUsed?: string | null;
   imageMs?: number | null;
 }
@@ -159,6 +161,54 @@ export interface ProjectExtras {
   imageFallback?: number | boolean | null;
   edit?: EditPlan | null;
   editReview?: EditReview | null;
+  progress?: ProgressState | null;
+  qaReport?: QaReportView | null;
+  planReview?: PlanReviewView | null;
+}
+
+export type StepStatus = "pending" | "running" | "done" | "skipped" | "failed" | "waiting";
+
+export interface ProgressStep {
+  key: string;
+  label: string;
+  status: StepStatus;
+  done: number;
+  total: number;
+  /** 0..1 */
+  pct: number;
+  note?: string;
+  ms?: number;
+}
+
+/** The live step list of a run, written by the backend (backend/src/progress/tracker.ts). */
+export interface ProgressState {
+  runId: number;
+  kind: string;
+  active: boolean;
+  /** 0..100 */
+  overallPct: number;
+  etaSec: number | null;
+  steps: ProgressStep[];
+  events: { t: number; level: "info" | "warn" | "error"; text: string }[];
+  attention?: { text: string; action: string };
+  updatedAt: number;
+}
+
+export interface QaReportView {
+  checks: { id: string; ok: boolean; message: string }[];
+  loudness?: unknown;
+  warnings?: string[];
+  narrationTooLong?: string[];
+}
+
+export interface PlanReviewView {
+  enabled?: boolean;
+  passed?: boolean;
+  score?: number;
+  summary?: string;
+  rounds?: number;
+  remaining?: { shot: number | null; area: string; severity: string; problem: string; fix: string }[];
+  changes?: string[];
 }
 
 export interface ProjectWithShots extends Project, ProjectExtras {

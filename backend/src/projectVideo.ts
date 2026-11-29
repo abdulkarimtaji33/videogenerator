@@ -6,7 +6,6 @@
 // 3. The final file, QA result, thumbnails and stage are stored on the project; with auto-publish on, the upload is queued.
 // Re-running skips shots that already have a clip, so a failed run resumes where it stopped.
 
-import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import { enqueue } from "./jobs/queue";
@@ -21,7 +20,13 @@ import { critiqueEditPlan } from "./edit/critique";
 import type { EditReview } from "./edit/types";
 import { buildShort, runPaths } from "./shorts/assemble";
 import { isPlayableVideo } from "./shorts/ffmpeg";
-import { narrate } from "./shorts/narrate";
+import { narrateClip, resolveProvider, type NarrationResult } from "./shorts/narrate";
+import { progressOf, videoSteps } from "./progress/tracker";
+import { withOwnerWait } from "./resilience/owner";
+import { withTimeout } from "./resilience/timeout";
+import { ensureDiskSpace, GB } from "./resilience/disk";
+import { ensureVoiceServer, gpuAutostartEnabled, startGpuUp } from "./resilience/gpu";
+import { speechCoverage, trimClipsToSpeech } from "./shorts/pacing";
 import { isLanguage, narratorVoice, voiceFor, type LanguageId } from "./providers/voices";
 import { readVoiceSettings } from "./voice/settings";
 import { voiceStudioHealth } from "./providers/voicestudio";
@@ -30,6 +35,10 @@ import { ShortPlan, dims, parsePlan } from "./shorts/plan";
 import { qaShort } from "./shorts/qa";
 
 const SHORTS_ROOT = path.join(process.cwd(), "storage");
+/** One voice line (speech plus word timings) that has not come back in this long is stopped and tried again. */
+const VOICE_LINE_TIMEOUT_MS = Number(process.env.VOICE_LINE_TIMEOUT_SECONDS || 600) * 1000;
+/** Free space an assembly needs: the picture, the audio timelines and the final encode are several times the size of the video. */
+const ASSEMBLY_NEEDS_BYTES = Number(process.env.ASSEMBLY_NEEDS_GB || 1.5) * GB;
 
 async function setStage(projectId: number, stage: string, error: string | null = null) {
   await query("UPDATE projects SET stage = ?, error_message = ? WHERE id = ?", [stage, error, projectId]);
@@ -204,54 +213,121 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
     if (notReady.length) throw new Error(`Shots ${notReady.map((s) => s.shot_number).join(", ")} are not ready (image or video prompt missing).`);
 
     // Fail early on a plan that cannot be assembled, before any clip is generated.
-    planFromProject(project, shots);
+    const plan0 = planFromProject(project, shots);
+    const tr = progressOf(projectId);
 
     // Clips cost credits and the narration comes AFTER them: when clips are still to be made, make sure the speech server answers first, so a
     // GPU session that has ended cannot leave a project with paid clips and no voice (run scripts\gpu-up.ps1, then start the video again).
     const clipsToMake = await Promise.all(shots.map(async (s) => !(s.video_path && (await isPlayableVideo(path.join(STORAGE_ROOT, s.video_path))))));
+    await tr.start("video", videoSteps({ clips: shots.length, clipsToMake: clipsToMake.filter(Boolean).length }));
+    tr.begin("voice check");
     if (clipsToMake.some(Boolean) && readVoiceSettings().provider === "voicestudio") {
-      const h = await voiceStudioHealth();
+      let h = await voiceStudioHealth();
+      if ((!h.online || h.keyOk === false) && gpuAutostartEnabled()) {
+        tr.wait("voice check", "the speech server is down; starting the GPU side");
+        const back = await ensureVoiceServer({ health: voiceStudioHealth, start: startGpuUp, onEvent: (t) => tr.event("warn", t) });
+        h = await voiceStudioHealth();
+        if (back) tr.event("info", "the speech server is ready");
+      }
       if (!h.online || h.keyOk === false) {
         throw new Error(`VoiceStudio is not reachable (${h.detail}). No clip was made, so no credits were spent: start the GPU side with scripts\\gpu-up.ps1 and run the video again.`);
       }
     }
+    tr.end("voice check");
 
-    for (const shot of shots) {
+    // Two lanes at once. The VOICE lane speaks each line (and times its words) as soon as the run starts, because a line needs only its text,
+    // the voice and the planned seconds, never its clip. The CLIP lane makes the clips one after another (credits and the Flow window allow only one).
+    // A failure in one lane never stops the other: the clips are paid for, so the voice error is raised only after they are all made.
+    const lines = plan0.clips.filter((c) => c.narration.trim()).length;
+    const voiceLane = (async () => {
+      if (plan0.narration.mode !== "tts" || !lines) {
+        tr.skip("narration");
+        return [] as NarrationResult[];
+      }
+      const provider = resolveProvider({});
+      tr.begin("narration", { total: lines, parallel: true });
+      const out: NarrationResult[] = [];
+      for (const c of plan0.clips) {
+        if (!c.narration.trim()) continue;
+        const r = await retryTransient(
+          () => withTimeout(() => narrateClip(SHORTS_ROOT, plan0, c, {}, provider), VOICE_LINE_TIMEOUT_MS, `voice for ${c.id}`),
+          (attempt, waitS) => tr.wait("narration", `the speech server did not answer; trying again in ${waitS} s (try ${attempt})`)
+        );
+        if (r) out.push(r);
+        tr.tick("narration", out.length, { note: `line ${out.length} of ${lines}` });
+      }
+      tr.end("narration");
+      return out;
+    })().then(
+      (r) => ({ ok: true as const, r }),
+      (e: unknown) => {
+        tr.event("error", `voices: ${e instanceof Error ? e.message : String(e)}`.slice(0, 280));
+        return { ok: false as const, e };
+      }
+    );
+
+    tr.begin("clips", { total: shots.length, parallel: true });
+    for (const [i, shot] of shots.entries()) {
       // A clip file is reused only when it really plays: a download that was cut short (a dropped connection, a restart) leaves
       // a file that exists but cannot be opened ("moov atom not found"), and the assembly would fail on it.
-      if (shot.video_path && (await isPlayableVideo(path.join(STORAGE_ROOT, shot.video_path)))) continue;
+      if (shot.video_path && (await isPlayableVideo(path.join(STORAGE_ROOT, shot.video_path)))) {
+        tr.tick("clips", i + 1, { note: `clip ${shot.shot_number} of ${shots.length} already made` });
+        continue;
+      }
       await setStage(projectId, `clip ${shot.shot_number} of ${shots.length}`);
-      await retryTransient(
-        () => runShotVideo(projectId, shot.id),
-        (attempt, waitS, err) => logger.warn("clip step hit a network error; waiting before trying again", { projectId, shot: shot.shot_number, attempt, waitS, error: String((err as Error)?.message ?? err).slice(0, 160) })
+      // Two kinds of waiting, neither fails the video: a network blink (waits and tries again by itself) and something only the owner can fix
+      // (Flow signed out, the Flow window open, no credits): a "Needs you" card is shown and the clip is tried again every few minutes.
+      await withOwnerWait(
+        () =>
+          retryTransient(
+            () =>
+              runShotVideo(projectId, shot.id, (m) => {
+                const pct = m.match(/(\d{1,3})\s*%/);
+                tr.tick("clips", i, { pct: pct ? Number(pct[1]) / 100 : undefined, note: `clip ${shot.shot_number} of ${shots.length}: ${m}` });
+              }),
+            (attempt, waitS, err) => {
+              logger.warn("clip step hit a network error; waiting before trying again", { projectId, shot: shot.shot_number, attempt, waitS, error: String((err as Error)?.message ?? err).slice(0, 160) });
+              tr.wait("clips", `network error; trying clip ${shot.shot_number} again in ${waitS} s (try ${attempt})`);
+            }
+          ),
+        {
+          onNeed: (need) => {
+            tr.wait("clips", need.text);
+            tr.attention(need.text, need.action);
+          },
+          onClear: () => tr.clearAttention(),
+        }
       );
+      tr.tick("clips", i + 1, { note: `clip ${shot.shot_number} of ${shots.length} done` });
     }
+    tr.end("clips");
 
     shots = await query<any[]>("SELECT * FROM shots WHERE project_id = ? ORDER BY shot_number", [projectId]);
     const plan = planFromProject(project, shots);
     const P = runPaths(SHORTS_ROOT, plan.id);
     for (const s of shots) fs.copyFileSync(path.join(STORAGE_ROOT, s.video_path), path.join(P.clips, `shot-${s.shot_number}.mp4`));
 
+    // Barrier: everything after this needs every clip AND every line.
     await setStage(projectId, "narration");
-    // Narration costs a speech call and a word-timing call per shot, so it is reused when the text and voice are unchanged
-    // (rebuilding a video after an edit-pass change then spends nothing).
-    const narrHash = createHash("sha1").update(JSON.stringify([plan.narration.voice, plan.narration.speed, plan.clips.map((c) => [c.id, c.narration, c.voice ?? "", c.captionText ?? ""])])).digest("hex");
-    const narrHashFile = path.join(P.work, "narration-hash.json");
-    let sameNarration = false;
-    try {
-      sameNarration = JSON.parse(fs.readFileSync(narrHashFile, "utf-8")).hash === narrHash;
-    } catch {
-      sameNarration = false;
-    }
-    const spoken = await narrate(SHORTS_ROOT, plan, { force: !sameNarration });
-    try {
-      fs.writeFileSync(narrHashFile, JSON.stringify({ hash: narrHash }));
-    } catch {
-      /* the hash is an optimisation only */
-    }
+    const voice = await voiceLane;
+    if (!voice.ok) throw voice.e;
+    const spoken = voice.r;
     const tooLong = spoken.filter((r) => !r.fits).map((r) => r.clipId);
+    // Each clip is cut to its speech (+ lead-in and a short tail): no stretch of the video is only a quiet drone.
+    const trimmed = trimClipsToSpeech(plan, spoken);
+    logger.info("clips trimmed to speech", { projectId, before: trimmed.before, after: trimmed.after, coverage: Math.round(speechCoverage(plan, spoken) * 100) });
 
+    // The assembly writes several times the size of the video in temporary files: check the room first, clean old work folders of other projects
+    // if needed, and ask the owner (not fail) when it is still not enough.
+    await withOwnerWait(
+      async () => {
+        const room = ensureDiskSpace(SHORTS_ROOT, ASSEMBLY_NEEDS_BYTES, { shortsRoot: path.join(SHORTS_ROOT, "shorts"), keepId: plan.id });
+        if (room.freed.length) tr.event("warn", `disk was short: cleaned ${room.freed.length} old work folder(s)`);
+      },
+      { onNeed: (need) => tr.attention(need.text, need.action), onClear: () => tr.clearAttention() }
+    );
     await setStage(projectId, "assembling");
+    tr.begin("edit plan");
     let review: EditReview | null = null;
     try {
       const edited = editPlanFor(project, shots, plan, P.work);
@@ -265,11 +341,30 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
     } catch (e) {
       logger.warn("edit plan failed; assembling without it", { projectId, error: e instanceof Error ? e.message : String(e) });
     }
-    const built = await buildShort(SHORTS_ROOT, plan);
+    tr.end("edit plan");
+    tr.begin("prep");
+    const built = await buildShort(SHORTS_ROOT, plan, undefined, {
+      onLap: (step) => {
+        if (step === "clips and narration prepared") {
+          tr.end("prep");
+          tr.begin("picture");
+        } else if (step === "edited picture built") {
+          tr.end("picture");
+          tr.begin("loudness");
+        } else if (step === "loudness measured") {
+          tr.end("loudness");
+          tr.begin("encode");
+        } else if (step === "final encode done") tr.end("encode");
+      },
+      onPicture: (sec, total) => tr.tick("picture", 0, { pct: sec / total, note: `${Math.round((sec / total) * 100)}%` }),
+      onEncode: (sec, total) => tr.tick("encode", 0, { pct: sec / total, note: `${Math.round((sec / total) * 100)}%` }),
+    });
 
     // Long-form videos get graphics cards (chapters, stats, end card) from a HyperFrames overlay pass.
     // It never breaks the build: on any failure the video stays as assembled and the reason is kept as a warning.
+    if (project.format !== "long" || !plan.edit) tr.skip("graphics");
     if (project.format === "long" && plan.edit) {
+      tr.begin("graphics");
       await setStage(projectId, "graphics");
       const d = dims(plan.aspect);
       const facts = (json<{ text: string; value?: string }[]>(project.facts_json) ?? []).map((f) => ({ text: f.text, value: f.value }));
@@ -278,8 +373,10 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
       if (o.applied) built.warnings.push(`graphics: ${o.cards} card(s) added in ${Math.round(o.ms / 1000)} s`);
     }
 
+    tr.end("graphics");
+    tr.begin("qa");
     await setStage(projectId, "qa");
-    const qa = await qaShort(built.file, plan, path.join(P.runDir, "frames"), { edit: plan.edit ?? null, ass: built.ass ?? null, words: built.words ?? null });
+    const qa = await qaShort(built.file, plan, path.join(P.runDir, "frames"), { edit: plan.edit ?? null, ass: built.ass ?? null, words: built.words ?? null, speechSeconds: plan.narration.mode === "tts" ? spoken.reduce((n, r) => n + Math.min(r.seconds, plan.clips.find((c) => c.id === r.clipId)?.seconds ?? r.seconds), 0) : undefined });
     const report = { checks: qa.checks, loudness: qa.loudness, frames: qa.frames, warnings: built.warnings, narrationTooLong: tooLong, editReview: review };
     await query("UPDATE projects SET final_video_path = ?, qa_status = ?, qa_report = ?, chapters = ? WHERE id = ?", [
       path.relative(SHORTS_ROOT, built.file).replace(/\\/g, "/"), // "shorts/<id>/final/<file>.mp4", served at /api/media/...
@@ -289,7 +386,9 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
       projectId,
     ]);
 
+    tr.end("qa", { note: qa.ok ? "all checks passed" : "some checks failed" });
     // Thumbnails are a bonus: a failure here must not fail the video.
+    tr.begin("thumbnails");
     await setStage(projectId, "thumbnails");
     try {
       const thumbs = await makeProjectThumbnails(projectId, project, shots);
@@ -298,6 +397,7 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
       logger.warn("thumbnails failed", { projectId, error: e instanceof Error ? e.message : String(e) });
     }
 
+    tr.finish(true);
     await setStage(projectId, qa.ok ? "video ready" : "video ready, QA flagged problems");
     logger.info("project video built", { projectId, file: built.file, qaPassed: qa.ok });
 
@@ -309,6 +409,7 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("project video failed", { projectId, error: message });
+    progressOf(projectId).finish(false, message.slice(0, 200));
     await setStage(projectId, "video failed", message.slice(0, 500));
     throw err;
   }

@@ -31,7 +31,7 @@ export const googleFlow: ClipProvider = {
   async generateClip(req) {
     if (process.env.GOOGLE_FLOW_AUTOMATION === "false") return runBrowserJob("google-flow", { ...req, model: req.model || FLOW_MODEL });
     const outFile = clipOutput(req.runDir, req.clipId);
-    const r = await generateOnFlow({ prompt: req.prompt, outFile, startFrame: req.referenceImage, aspect: req.aspect, seconds: req.seconds, model: req.model || FLOW_MODEL });
+    const r = await generateOnFlow({ prompt: req.prompt, outFile, startFrame: req.referenceImage, aspect: req.aspect, seconds: req.seconds, model: req.model || FLOW_MODEL, onStatus: req.onStatus });
     return { file: r.file, provider: "google-flow" };
   },
 };
@@ -56,7 +56,7 @@ export const veoframe: ClipProvider = {
       return runBrowserJob("veoframe", { ...req, model: req.model || veoframeMode().label });
     }
     const outFile = clipOutput(req.runDir, req.clipId);
-    const r = await generateOnVeoframe({ prompt: req.prompt, outFile, startFrame: req.referenceImage, aspect: req.aspect });
+    const r = await generateOnVeoframe({ prompt: req.prompt, outFile, startFrame: req.referenceImage, aspect: req.aspect, onStatus: req.onStatus });
     return { file: r.file, provider: "veoframe", meta: { jobId: r.jobId } };
   },
 };

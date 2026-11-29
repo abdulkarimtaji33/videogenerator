@@ -5,6 +5,7 @@
 // docs/Viral-Video-Research-Complete.md and docs/Niche-Research-Complete.md. The older story/character prompts
 // below it are kept for projects made by the original pipeline.
 
+import { defaultProvider } from "./script/localize";
 import type { AnchorSpec, CreativeBrief, NicheProfile, Script, ScriptShot, VerifiedFact, VideoFormat } from "./niche/types";
 
 const JSON_ONLY = "Reply with ONLY valid JSON (no markdown fences, no commentary). Never put a double quote character inside a string value (use single quotes), and never leave a trailing comma.";
@@ -16,7 +17,10 @@ export function briefPrompt(args: { idea: string; profile: NicheProfile; format:
     system: [
       "You are the creative director of a faceless YouTube channel made with AI video and a synthetic narrator.",
       "Turn the idea into a creative brief. " + JSON_ONLY,
-      'Shape: {"promise": string, "audience": string, "subjectMode": "subject"|"place"|"character"|"cast"|"mixed"|"none", "anchors": [{"key": string, "kind": "character"|"subject"|"place"|"object", "name": string, "lockedFeatures": string, "needsReference": boolean, "gender": "male"|"female"|"neutral"}], "styleBible": string, "tone": string, "avoid": string[]}',
+      'Shape: {"promise": string, "audience": string, "subjectMode": "subject"|"place"|"character"|"cast"|"mixed"|"none", "anchors": [{"key": string, "kind": "character"|"subject"|"place"|"object", "name": string, "lockedFeatures": string, "needsReference": boolean, "scale": string, "gender": "male"|"female"|"neutral"}], "styleBible": string, "tone": string, "avoid": string[]}',
+      "- kind: a thing that talks but is not a person or animal (a magic lantern, a talking mirror) is still an 'object'; give it a face only inside lockedFeatures ('small carved face'), never as a body. scale: how big the anchor is next to the others ('palm-sized, fits in a child's hand'; 'twice the height of the robots'); say it for every anchor, so shots never draw it at the wrong size.",
+      "- A robot or machine character: say in lockedFeatures that it is a MECHANICAL robot with a screen, visor or lens for a face (never a human face, skin or hair).",
+      "- The styleBible names the look in plain words that match the idea: '3D animated feature-film style' for a cartoon or kids' story, 'anime' only for an anime story, 'photoreal cinematic' only for a live-action look. Never write 'photoreal' for a cartoon.",
       "- gender: only for 'character' anchors: the gender of the voice that speaks as that character (male, female or neutral). It picks the voice and the grammar of translated lines, so be explicit: a girl or a female robot is 'female'.",
       "Rules:",
       "- promise: ONE sentence the video must deliver, specific (a named subject plus a surprise or stake). Never a topic label.",
@@ -85,8 +89,17 @@ const SCRIPT_RULES = [
 ].join("\n");
 
 /** Rules for story niches (structure "story": character_series, anime_story): a short animated story, not a fact explainer. */
-const STORY_RULES = [
-  "Line rules (spoken by a synthetic voice at about 2.4 words a second with a short pause at the start; each shot is 8 seconds, so at most 15 words and at least 9 words per shot, counting every word including the hook line in shot 1):",
+const storyRules = (): string => {
+  // The voice sets how much one shot can say: Edge about 2.4 words a second, VoiceStudio about 3.4 (measured), so with VoiceStudio a shot holds two short lines.
+  const fast = defaultProvider() === "voicestudio";
+  const [min, max, rate] = fast ? [13, 18, "3"] : [9, 15, "2.4"];
+  return [
+  `Line rules (spoken by a synthetic voice at about ${rate} words a second with a short pause at the start; each shot is 8 seconds, so at most ${max} words and at least ${min} words per shot, counting every word including the hook line in shot 1${fast ? "; use the room for two short sentences, for example a character's line and the reply" : ""}):`,
+  "- Order of events: a warning, a rule or a promise is said BEFORE the thing it warns about happens, and every set-up comes before its payoff. Never explain a rule after it was broken.",
+  "- The twist must be an ACTION shot whose cause is visible in the same shot (the wish is spoken, the frogs pour out). A static close-up of the result is not a twist. Numbers in a line must match the picture ('thousands' means a crowd on screen).",
+  "- The LAST shot is a visual payoff or a joke. NEVER end on a line that explains the moral ('the best wishes turn silly moments into friendship', 'the lesson is...').",
+  "- Do not let sparkles, smoke or light effects hide the main characters for more than a moment: keep them visible in every shot.",
+  "- A character who speaks in a shot is framed so the mouth does not have to move: over the shoulder, seen from behind, in profile, or cut to the listener's reaction. A narrator line shows no talking face at all.",
   "- Plain, warm words a child understands. A line may be spoken by a character (dialogue, first person is fine) or by a narrator; one speaker or one short exchange per shot. A line must never explain what the picture already shows.",
   "- The event that sets the whole story off (a talking object speaking, a wish being made, a discovery, a promise) MUST be shown in a shot of its own, with its cause visible on screen, not skipped or only reported afterwards. Show the cause first, then its result.",
   "- Every shot after the first is linked to the one before by 'but' (a reversal) or 'therefore' (a consequence). NEVER 'and then'. Set the link field accordingly, and do NOT begin a line with the word 'But' or 'Therefore'. ONE new thing happens per shot.",
@@ -94,7 +107,8 @@ const STORY_RULES = [
   "- anchorKeys: the keys of the anchors visible in that shot (only keys from the brief).",
   "- continuesPrevious: DEFAULT true. The whole story happens in ONE place and one stretch of time, so set it true for every shot unless the story really cuts to a new place or a later time. Keep every character's look, size and costume exactly the same in every shot and never move the story to a different kind of place.",
   "- No facts are needed; factIds is an empty array.",
-].join("\n");
+  ].join("\n");
+};
 
 /** Step 5: the full script. Short = one call; long-form = an outline call then one call per group of shots. */
 export function scriptPrompt(args: {
@@ -145,7 +159,7 @@ export function scriptPrompt(args: {
       (isStory ? "You write the script of a short animated story for a vertical video, with characters, a clear plot and an ending. " : "You write the script of a faceless YouTube video that holds attention. ") + JSON_ONLY,
       'Shape: {"shots": [{"index": 1, "role": "hook"|"foreshadow"|"body"|"rehook"|"side_story"|"payoff"|"loop"|"bridge", "link": "but"|"therefore"|null, "narration": string, "visual": string, "anchorKeys": string[], "continuesPrevious": boolean, "beat": number, "loopOpened": string?, "loopClosed": string?, "factIds": number[]}]}',
       ...(format === "short" ? (isStory ? storyStructure : shortStructure) : longStructure),
-      isStory ? STORY_RULES : SCRIPT_RULES,
+      isStory ? storyRules() : SCRIPT_RULES,
       "The first shot has link null.",
     ].join("\n"),
     user: [
@@ -210,21 +224,51 @@ export function expandBeatsPrompt(args: {
 
 const isAnime = (brief: CreativeBrief) => brief.visualStyle === "anime";
 /** The look sentence of every image prompt. */
-const lookOf = (brief: CreativeBrief) => (isAnime(brief) ? "Anime illustration, clean cel-shaded linework, vivid colour." : "Photoreal.");
+export type LookKind = "anime" | "animated" | "photoreal";
+/** The look follows the brief: anime, a 3D / cartoon style named in the styleBible, else photoreal. A cartoon story must never be drawn "photoreal". */
+export function lookKind(brief: CreativeBrief): LookKind {
+  if (isAnime(brief)) return "anime";
+  const sb = brief.styleBible || "";
+  if (/\b(3d|animated|animation|pixar|cartoon|cgi|claymation|stylized|stylised|illustrat\w*|toon|storybook)\b/i.test(sb) && !/\bphoto-?real\w*\b/i.test(sb.replace(/\bnot\s+photo-?real\w*/gi, ""))) return "animated";
+  return "photoreal";
+}
+const LOOK_TEXT: Record<LookKind, string> = {
+  anime: "Anime illustration, clean cel-shaded linework, vivid colour.",
+  animated: "3D animated feature-film look, stylised characters, soft rounded shapes, rich colour.",
+  photoreal: "Photoreal.",
+};
+const lookOf = (brief: CreativeBrief) => LOOK_TEXT[lookKind(brief)];
+const ROBOT = /\b(robot|android|droid|mechanical|machine)\b/i;
+const THING = /\b(lantern|lamp|mirror|teapot|book|statue|toy|vase|bottle|box|clock|candle|stone|orb|key|crown|hat|cup)\b/i;
+/** An anchor that is an object, even when the plan promoted it to a 'character' so that it can speak. */
+export const isThing = (a: AnchorSpec): boolean => a.kind === "object" || (a.kind === "character" && THING.test(`${a.name} ${a.lockedFeatures}`) && !ROBOT.test(`${a.name} ${a.lockedFeatures}`));
+/** What an anchor must NOT look like and how big it is, repeated wherever the anchor is drawn. */
+const guardOf = (a: AnchorSpec): string => {
+  const parts: string[] = [];
+  if (ROBOT.test(`${a.name} ${a.lockedFeatures}`)) parts.push("A mechanical robot, NOT a human: no human face, no skin, no hair.");
+  if (a.scale) parts.push(`Size: ${a.scale}.`);
+  return parts.length ? ` ${parts.join(" ")}` : "";
+};
 
 /** Text-to-image prompt for one anchor's reference image (deterministic; no model call). */
 export function anchorImagePrompt(anchor: AnchorSpec, brief: CreativeBrief): string {
   const frame = brief.format === "short" ? "vertical 9:16 composition" : "horizontal 16:9 composition";
   const base = `${brief.styleBible} ${anchor.lockedFeatures}`;
   const look = lookOf(brief);
-  const medium = isAnime(brief) ? "full-body illustration" : "full-body photograph";
+  const kind = lookKind(brief);
+  const medium = kind === "photoreal" ? "full-body photograph" : "full-body illustration";
+  const guard = guardOf(anchor);
+  // A talking object (a lantern with a face) is a 'character' for the voice, but it is drawn as the object itself, never as a body.
+  if (isThing(anchor)) {
+    return `${base} A single clean hero image of ${anchor.name}, the object itself, centred, filling the frame, simple neutral background, ${frame}. ${look}${guard} It has no body, no arms and no legs; any face is small and part of the object. No people, no collage, no multiple panels, no text.`;
+  }
   switch (anchor.kind) {
     case "character":
-      return `${base} A single ${medium} of ${anchor.name}, one character only, neutral pose, simple neutral background, ${frame}. ${look} One subject, no collage, no multiple panels, no text.`;
+      return `${base} A single ${medium} of ${anchor.name}, one character only, neutral pose, simple neutral background, ${frame}. ${look}${guard} One subject, no collage, no multiple panels, no text.`;
     case "place":
       return `${base} A wide establishing shot of ${anchor.name}, no people in the foreground, ${frame}. ${look} One continuous scene, no collage, no text.`;
     default:
-      return `${base} A single clean hero image of ${anchor.name}, centred, one subject filling the frame, simple dark background, ${frame}. ${look} No people, no collage, no multiple panels, no text.`;
+      return `${base} A single clean hero image of ${anchor.name}, centred, one subject filling the frame, simple dark background, ${frame}. ${look}${guard} No people, no collage, no multiple panels, no text.`;
   }
 }
 
@@ -233,12 +277,14 @@ export function shotImagePrompt(shot: ScriptShot, brief: CreativeBrief): string 
   const present = brief.anchors.filter((a) => shot.anchorKeys.includes(a.key));
   const frame = brief.format === "short" ? "vertical 9:16 composition" : "horizontal 16:9 composition";
   const keep = present.length
-    ? ` Keep the exact appearance of ${present.map((a) => `${a.name} (${a.lockedFeatures})`).join("; ")} as shown in the reference image${present.length > 1 ? "s" : ""}.`
+    ? ` Keep the exact appearance of ${present.map((a) => `${a.name} (${a.lockedFeatures}${a.scale ? `; size: ${a.scale}` : ""})`).join("; ")} as shown in the reference image${present.length > 1 ? "s" : ""}.${present.filter((a) => ROBOT.test(`${a.name} ${a.lockedFeatures}`)).map((a) => ` ${a.name} is a mechanical robot, not a human.`).join("")}`
     : "";
-  return `${brief.styleBible} ${shot.visual}.${keep} ${frame}, ${isAnime(brief) ? "anime style, cel-shaded" : "photoreal"}, cinematic first frame. No text, no letters, no speech bubbles, no logos, no watermarks, no collage.`;
+  return `${brief.styleBible} ${shot.visual}.${keep} ${frame}, ${{ anime: "anime style, cel-shaded", animated: "3D animated feature-film style", photoreal: "photoreal" }[lookKind(brief)]}, cinematic first frame. No text, no letters, no speech bubbles, no logos, no watermarks, no collage.`;
 }
 
 const CAMERA_WORDS = /\b(dolly|tracking|pan|tilt|orbit|push-?in|pull-?back|crane|handheld|static|zoom|aerial|macro|wide shot|close-up|low[- ]angle|high[- ]angle|camera)\b/i;
+/** The move used when a shot names none: rotated by shot number, so two shots in a row never get the same camera (a fixed push-in on every shot made the video feel static). */
+export const CAMERA_FALLBACK = ["Slow cinematic push-in.", "Gentle tracking shot following the subject.", "Slow pull-back that reveals the scene.", "Slow orbit around the subject.", "Low-angle push-in with a slight handheld sway.", "Smooth crane move rising over the scene."];
 const LIGHT_WORDS = /\b(light|lighting|glow|backlit|rim|volumetric|cinematic|photoreal|imax|anamorphic|35mm|lens|sunrise|shadow|haze)\b/i;
 
 /**
@@ -254,7 +300,7 @@ export function buildVideoPrompt(args: { shot: ScriptShot; brief: CreativeBrief;
     brief.styleBible.trim().replace(/\.$/, "") + ".",
     `${lead}${continuing ? visual.charAt(0).toLowerCase() + visual.slice(1) : visual}.`,
   ];
-  if (!CAMERA_WORDS.test(visual)) parts.push("Slow cinematic push-in.");
+  if (!CAMERA_WORDS.test(visual)) parts.push(CAMERA_FALLBACK[(Math.max(1, shot.index) - 1) % CAMERA_FALLBACK.length]);
   if (!LIGHT_WORDS.test(parts.join(" "))) parts.push("Soft cinematic lighting.");
   if (!/vertical|9:16|horizontal|16:9/i.test(parts.join(" "))) parts.push(`${frame}.`);
   parts.push("Audio: natural ambient sound only, no speech, no music.");

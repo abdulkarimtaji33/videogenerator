@@ -71,6 +71,8 @@ export interface GeminiOptions {
   timeoutMs?: number;
   /** "minimal" | "low" | "medium" | "high"; default from Settings. */
   thinking?: string;
+  /** Pictures sent with the question (vision), as base64 data. */
+  images?: { mime: string; base64: string }[];
 }
 
 async function callModel(model: string, system: string, user: string, key: string, o: GeminiOptions, thinking: string): Promise<string> {
@@ -80,7 +82,7 @@ async function callModel(model: string, system: string, user: string, key: strin
   const make = (withThinking: boolean) =>
     JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: "user", parts: [{ text: user }] }],
+      contents: [{ role: "user", parts: [...(o.images ?? []).map((im) => ({ inlineData: { mimeType: im.mime, data: im.base64 } })), { text: user }] }],
       ...(withThinking && thinking ? { generationConfig: { thinkingConfig: { thinkingLevel: thinking } } } : {}),
     });
   let withThinking = true;

@@ -56,7 +56,14 @@ registerHandler("shot.video", async ({ projectId, shotId }) => {
 registerHandler("project.video", async ({ projectId }) => {
   // One click: every missing clip through the providers (Veoframe first), then narration, captions and QA.
   const { runProjectVideo } = await import("../projectVideo");
-  return runProjectVideo(projectId);
+  const { withProjectLock, ProjectBusyError } = await import("../resilience/lock");
+  try {
+    // Held for the whole run: a second run of the same project (a recovered job while the old one still works) is refused instead of making paid clips twice.
+    return await withProjectLock(projectId, "video", () => runProjectVideo(projectId));
+  } catch (e) {
+    if (e instanceof ProjectBusyError) throw new FatalJobError(e.message);
+    throw e;
+  }
 });
 
 registerHandler("shot.duration", async ({ projectId, shotId, durationSeconds }) => {

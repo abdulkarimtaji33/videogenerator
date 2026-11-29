@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import type { CreativeBrief, Script, ScriptShot } from "../src/niche/types";
-import { applyPatch, buildPackage, deriveIssues, deterministicIssues, reviewPlan, type PlanContext } from "../src/script/planReview";
+import { applyPatch, autoFix, buildPackage, deriveIssues, deterministicIssues, reviewPlan, type PlanContext } from "../src/script/planReview";
 
 const brief: CreativeBrief = {
   niche: "character_series",
@@ -203,5 +203,30 @@ describe("reviewPlan control flow", () => {
     expect(r.report.passed).toBe(false);
     expect(r.report.score).toBeLessThan(70);
     expect(r.report.remaining.some((i) => i.severity === "block")).toBe(true);
+  });
+});
+
+describe("autoFix and the story checks in code", () => {
+  const withShots = (shots: ScriptShot[]): PlanContext => ({ ...ctx, script: { ...script, shots } });
+  it("removes a word said twice in a row from the line and its caption, and records it", () => {
+    const r = autoFix(withShots([shot(1, { spoken: "ek jaadui jaadui lalten", roman: "ek jaadui jaadui lalten", narration: "a magic magic lantern" })]));
+    expect(r.ctx.script.shots[0].roman).toBe("ek jaadui lalten");
+    expect(r.ctx.script.shots[0].spoken).toBe("ek jaadui lalten");
+    expect(r.ctx.script.shots[0].narration).toBe("a magic lantern");
+    expect(r.changes.length).toBe(3);
+  });
+  it("leaves a clean plan untouched", () => {
+    const r = autoFix(ctx);
+    expect(r.changes).toEqual([]);
+    expect(r.ctx).toBe(ctx);
+  });
+  it("flags a viewer-question hook and a moral last line in a story", () => {
+    const issues = deterministicIssues(withShots([shot(1, { narration: "Ever wanted a magical wish?" }), shot(2), shot(3, { narration: "The best wishes turn silly moments into friendship." })]));
+    expect(issues.some((i) => i.shot === 1 && /question to the viewer/.test(i.problem))).toBe(true);
+    expect(issues.some((i) => i.shot === 3 && /moral/.test(i.problem))).toBe(true);
+  });
+  it("does not flag a story hook that starts the story", () => {
+    const issues = deterministicIssues(withShots([shot(1, { narration: "The lantern on the stall started whispering." }), shot(2), shot(3, { narration: "Frogs everywhere, and Bholu laughs." })]));
+    expect(issues.filter((i) => /question|moral/.test(i.problem))).toEqual([]);
   });
 });
