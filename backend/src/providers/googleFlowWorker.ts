@@ -26,7 +26,7 @@ import type { BrowserContext, Locator, Page } from "playwright-core";
 import { logger } from "../log";
 import { isPlayableVideo } from "../shorts/ffmpeg";
 import { fitStartFrame } from "./veoframeWorker";
-import { closeOrphanAutomationChrome } from "./chromeProfile";
+import { chromeHoldersOf, closeOrphanAutomationChrome } from "./chromeProfile";
 
 const HOME = "https://flow.google.com/";
 export const FLOW_PROFILE_DIR = path.join(process.cwd(), "storage", "browser-profile", "google-flow");
@@ -159,6 +159,21 @@ async function launchOn(profileDir: string, waitMs: number): Promise<BrowserCont
   fs.mkdirSync(profileDir, { recursive: true });
   const t0 = Date.now();
   for (;;) {
+    // Look BEFORE launching: a launch on a profile that a window already owns is handed to that window, which opens a blank tab in it every time
+    // (sixteen of them appeared in the owner's window). So while someone holds the profile, only wait; launch when nobody does.
+    const holders = chromeHoldersOf(profileDir).filter((h) => h.main);
+    if (holders.length) {
+      const closed = closeOrphanAutomationChrome(profileDir);
+      if (closed.length) {
+        logger.warn("closed an automation Chrome left behind by an earlier run", { pids: closed.length });
+        await sleep(3000);
+        continue;
+      }
+      if (Date.now() - t0 > waitMs) throw new FlowProfileBusyError();
+      logger.warn("flow profile is open in another window; waiting (nothing is launched meanwhile)", { byPerson: holders.some((h) => !h.automation) });
+      await sleep(15_000);
+      continue;
+    }
     try {
       const ctx = await chromium.launchPersistentContext(profileDir, {
         channel: "chrome",

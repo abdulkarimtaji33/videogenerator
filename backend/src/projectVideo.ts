@@ -23,6 +23,8 @@ import { buildShort, runPaths } from "./shorts/assemble";
 import { isPlayableVideo } from "./shorts/ffmpeg";
 import { narrate } from "./shorts/narrate";
 import { isLanguage, narratorVoice, voiceFor, type LanguageId } from "./providers/voices";
+import { readVoiceSettings } from "./voice/settings";
+import { voiceStudioHealth } from "./providers/voicestudio";
 import { compositeOverlays } from "./edit/hyperframes/composite";
 import { ShortPlan, dims, parsePlan } from "./shorts/plan";
 import { qaShort } from "./shorts/qa";
@@ -203,6 +205,16 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
 
     // Fail early on a plan that cannot be assembled, before any clip is generated.
     planFromProject(project, shots);
+
+    // Clips cost credits and the narration comes AFTER them: when clips are still to be made, make sure the speech server answers first, so a
+    // GPU session that has ended cannot leave a project with paid clips and no voice (run scripts\gpu-up.ps1, then start the video again).
+    const clipsToMake = await Promise.all(shots.map(async (s) => !(s.video_path && (await isPlayableVideo(path.join(STORAGE_ROOT, s.video_path))))));
+    if (clipsToMake.some(Boolean) && readVoiceSettings().provider === "voicestudio") {
+      const h = await voiceStudioHealth();
+      if (!h.online || h.keyOk === false) {
+        throw new Error(`VoiceStudio is not reachable (${h.detail}). No clip was made, so no credits were spent: start the GPU side with scripts\\gpu-up.ps1 and run the video again.`);
+      }
+    }
 
     for (const shot of shots) {
       // A clip file is reused only when it really plays: a download that was cut short (a dropped connection, a restart) leaves
