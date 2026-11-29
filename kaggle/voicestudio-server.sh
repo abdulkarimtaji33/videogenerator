@@ -8,11 +8,12 @@
 # Every network step retries. It prints:  VOICESTUDIO_PUBLIC_URL=https://....trycloudflare.com   and a heartbeat every 5 minutes.
 
 set -u
-W=/content/vs-run; PORT=3900
-mkdir -p "$W" && cd /content || exit 1
+if [ -d /kaggle ]; then BASE=/kaggle/temp; mkdir -p "$BASE" 2>/dev/null || BASE=/tmp; else BASE=/content; fi   # Colab keeps files in /content, Kaggle in /kaggle (its /kaggle/temp has no 20 GB output limit)
+W=$BASE/vs-run; PORT=3900
+mkdir -p "$W" && cd "$BASE" || exit 1
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 # No key given: make a fresh random one for this session (so nobody has to type a secret into the terminal). It is printed once here and
-# kept in /content/vs-run/key.txt; copy it into backend/.env as VOICESTUDIO_API_KEY (the app needs it to talk to this server).
+# kept in $BASE/vs-run/key.txt; copy it into backend/.env as VOICESTUDIO_API_KEY (the app needs it to talk to this server).
 KEY="${VOICESTUDIO_KEY:-}"
 if [ -z "$KEY" ]; then
   KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -41,11 +42,11 @@ save_tar() { # save_tar <tar file> <base dir> <relative path>...: only if Drive 
 
 # 1. code and packages
 command -v uv >/dev/null 2>&1 || retry 8 pip install -q uv
-[ -d /content/vs/.git ] || retry 8 git clone --depth 1 https://github.com/debpalash/VoiceStudio.git /content/vs || { say "clone failed"; exit 1; }
-cd /content/vs
-if [ -n "$CACHE" ] && [ -s "$ENV_TAR" ] && [ ! -d /content/vs/.venv ]; then
+[ -d $BASE/vs/.git ] || retry 8 git clone --depth 1 https://github.com/debpalash/VoiceStudio.git $BASE/vs || { say "clone failed"; exit 1; }
+cd $BASE/vs
+if [ -n "$CACHE" ] && [ -s "$ENV_TAR" ] && [ ! -d $BASE/vs/.venv ]; then
   say "restoring the Python environment from Drive"
-  tar -xf "$ENV_TAR" -C / 2>/dev/null || { say "the Drive environment could not be read; installing normally"; rm -rf /content/vs/.venv; }
+  tar -xf "$ENV_TAR" -C / 2>/dev/null || { say "the Drive environment could not be read; installing normally"; rm -rf $BASE/vs/.venv; }
 fi
 if [ -n "$CACHE" ] && [ -s "$MODEL_TAR" ] && [ ! -d "$HFHUB/models--k2-fsa--OmniVoice" ]; then
   say "restoring the OmniVoice model from Drive"
@@ -71,7 +72,7 @@ start_server || exit 1
 curl -s -m 5 "http://127.0.0.1:$PORT/health"; echo
 
 # 3. tunnel
-CF=/content/flux/cloudflared; [ -x "$CF" ] || CF="$W/cloudflared"
+CF=$BASE/flux/cloudflared; [ -x "$CF" ] || CF=/kaggle/working/flux/cloudflared; [ -x "$CF" ] || CF="$W/cloudflared"
 [ -x "$CF" ] || { retry 20 curl -fsSL --retry 5 --retry-all-errors -o "$CF" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x "$CF"; }
 URL=""
 start_tunnel() {
