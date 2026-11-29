@@ -23,37 +23,34 @@ No keys or tunnel addresses are written in this file. The voice server's key liv
 
 Addresses are random and change every session. They are stored (without secrets) in `backend/storage/image-settings.json` (`fluxUrl`) and `backend/storage/voice-settings.json` (`voicestudioUrl`). Both files are git-ignored.
 
-## Starting it (about 5 minutes with a warm cache, up to about 75 minutes cold)
+## Starting it (about 2 minutes for FLUX and about 5 for VoiceStudio; no Google Drive needed)
 
-You need a Colab notebook with the GPU runtime set to T4 (Runtime, Change runtime type). The notebook has one code cell for FLUX and uses the Terminal panel for VoiceStudio, because a running cell blocks other cells but the terminal runs beside it.
+You need a Colab notebook with the GPU runtime set to T4 (Runtime, Change runtime type), or a Kaggle notebook with "GPU T4 x2" and Internet on. The notebook has one code cell for FLUX and uses the Terminal panel for VoiceStudio, because a running cell blocks other cells but the terminal runs beside it.
 
-### Step 0 (optional, but saves the 65-minute compile): mount Google Drive
-Run this once in a new cell, then click through Google's permission prompts yourself:
-```
-from google.colab import drive; drive.mount('/content/drive')
-```
-With Drive mounted, the FLUX launcher saves the built server to `MyDrive/shotcraft-flux-cache` and restores it next session in seconds. Without Drive, it compiles every time.
+**Changed on 2026-11-28:** the 65-minute FLUX compile is gone. The program is built once on GitHub and downloaded (see "The GitHub build of the FLUX server" below). The Google Drive mount (the old Step 0) was deleted from the notebook, because nothing needs Drive any more and mounting it needs a permission click each session. There is no Step 0.
 
 ### Step 1: FLUX (a notebook cell)
 ```
 !curl -fsSL --retry 8 --retry-all-errors https://raw.githubusercontent.com/abdulkarimtaji33/videogenerator/main/kaggle/flux-server.sh -o f.sh; bash f.sh
 ```
 What `kaggle/flux-server.sh` does, in order:
-1. Restores the built server from Drive if it can, otherwise builds stable-diffusion.cpp `master-1111-6874e49` with CUDA for the T4 (`-DGGML_CUDA_FA=OFF`; the FlashAttention kernels took 40+ minutes on Colab's 2 cores). A cold build took about 65 minutes. Compiler output goes to `/content/flux/build.log`, so the cell looks quiet during the compile. That is normal.
+1. Gets the `sd-server` program, in this order: (a) from Google Drive, only if Drive happens to be mounted and has a saved copy; (b) **the prebuilt release from GitHub** (`sd-server-<tag>-sm75-cuda13.tgz`), which it checks (no missing libraries, `--help` runs); (c) only if both fail, it compiles stable-diffusion.cpp `master-1111-6874e49` itself (`-DGGML_CUDA_FA=OFF`; about 65 minutes on Colab's 2 cores, output in `/content/flux/build.log`, so the cell looks quiet during the compile: that is normal). **Measured on 2026-11-28:** the log said "using the prebuilt server (no build needed)" 5 seconds after the cell started.
 2. Downloads the three models, resumable: image model 3.27 GB, text encoder 2.5 GB, image decoder 0.34 GB. Minutes on Colab.
 3. Starts `sd-server` on 7860 and makes a test image.
 4. Opens a Cloudflare tunnel and prints `FLUX_PUBLIC_URL=https://....trycloudflare.com`, then a heartbeat every 5 minutes.
 
 Point the app at it (from `backend/`): `node scripts/set-flux-url.js <that address> --size 576x1024 --steps 4`. Use `node scripts/set-flux-url.js local` to go back to this PC's slow CPU build. Check it with `npx tsx scripts/check-gpu.ts`; measure speed with `npx tsx scripts/flux-bench.ts`.
 
-Measured (2026-11-26, T4, through the app's own code): 576x1024 plain image 27 to 33 s; with 2 reference images 90 s. This PC's CPU: about 8.6 minutes plain at 384x640, about 16 minutes with references.
+**Whole start-up measured on 2026-11-28 (Colab T4, fresh runtime):** cell started 17:53:29, server program ready 17:53:34, the three models downloaded by 17:54:36, server up 17:54:42, test image 576x1024 OK in 29 s at 17:55:11, tunnel address printed 17:55:17: under 2 minutes. Through the tunnel the app's check got HTTP 200 in 2.2 s.
+
+Measured earlier (2026-11-26, T4, through the app's own code): 576x1024 plain image 27 to 33 s; with 2 reference images 90 s. This PC's CPU: about 8.6 minutes plain at 384x640, about 16 minutes with references.
 
 ### Step 2: VoiceStudio (the Colab Terminal)
-Open the Terminal panel (bottom left of the notebook). Choose a long random key, then paste one line:
+Open the Terminal panel (bottom left of the notebook) and run one line. **No key is typed any more** (changed 2026-11-28): the script makes up a fresh random key for the session and prints it.
 ```
-curl -fsSL https://raw.githubusercontent.com/abdulkarimtaji33/videogenerator/main/kaggle/voicestudio-server.sh -o v.sh; VOICESTUDIO_KEY=<your key> nohup bash v.sh > /content/vs-run.log 2>&1 &
+curl -fsSL https://raw.githubusercontent.com/abdulkarimtaji33/videogenerator/main/kaggle/voicestudio-server.sh -o v.sh; nohup bash v.sh > /content/vs-run.log 2>&1 &
 ```
-The same key goes in `backend/.env` as `VOICESTUDIO_API_KEY`. `nohup ... &` matters: it keeps the server running if the terminal window disconnects or someone presses Ctrl+C.
+Read the key and the address from the log: `grep -E "KEY_GENERATED|PUBLIC_URL" /content/vs-run.log`. The line `VOICESTUDIO_KEY_GENERATED=...` is the key: copy it into `backend/.env` as `VOICESTUDIO_API_KEY` (then restart the backend, which only reads `.env` at start; a change that reads the key from a small file at call time instead, so no restart is needed, was begun but is not finished). `nohup ... &` matters: it keeps the server running if the terminal window disconnects or someone presses Ctrl+C. On Kaggle the same line works; its files go to `/kaggle/temp` instead of `/content` (the script picks the folder itself). You can still pass your own key with `VOICESTUDIO_KEY=<key>` in front of `nohup`.
 
 What `kaggle/voicestudio-server.sh` does:
 1. Installs `uv`, clones `debpalash/VoiceStudio`, runs `uv sync --python 3.11 --no-dev` (about 4 minutes on Colab).
@@ -136,11 +133,39 @@ Verified for real (live server or real services):
 2. `npx tsx scripts/voice-quality-probe.ts` (from `backend/`): makes comparable takes of one line (an existing voice on both routes, a new voice with a Hindi reference sample, the native route with `hi` and `Hindi`, catalog voices, Microsoft as the baseline) and prints a table with clarity, length and speed. It has not been run yet.
 3. Listen, rate the takes in History, and set the Cast.
 
+## The GitHub build of the FLUX server (added 2026-11-28)
+**Why:** compiling `sd-server` with CUDA took about 65 minutes on Colab's 2 CPU cores, and a free session lives only about 1.5 hours, so nearly every session would have started with an hour of waiting. Now GitHub compiles it once, on its own computers, and Colab just downloads the result.
+
+**What exists:**
+- Workflow `.github/workflows/build-sd-server.yml`, named "Build sd-server (CUDA, T4)". It runs by hand only (`workflow_dispatch`) with one input, the stable-diffusion.cpp tag (default `master-1111-6874e49`). It uses the container `nvidia/cuda:13.0.3-devel-ubuntu22.04` (CUDA 13.0, the same version that compiled on Colab), clones the source, builds `sd-server` with `-DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA_FA=OFF`, packs `bin/*` and any `*.so*` into a `.tgz`, writes a `.sha256`, and publishes both as a release.
+- Release `sd-server-master-1111-6874e49` on the repo (public; the program is open-source MIT software) with `sd-server-master-1111-6874e49-sm75-cuda13.tgz` (51 MB) and its checksum file. "sm75" means the T4's GPU architecture (compute capability 7.5), "cuda13" the toolkit.
+- `kaggle/flux-server.sh` downloads that file from the release URL `https://github.com/abdulkarimtaji33/videogenerator/releases/download/sd-server-<tag>/sd-server-<tag>-sm75-cuda13.tgz`, unpacks it into `<work>/sd/build`, and checks that it runs. If anything fails, it compiles as before.
+
+**How to run it:** open the repo on GitHub, Actions, "Build sd-server (CUDA, T4)", "Run workflow", keep the tag, press the green button (you must be signed in to GitHub). **Measured:** run #1 on 2026-11-28 finished successfully in about 22 minutes (compile 4 minutes in was at 43%, 17 minutes in at 96%), with no work from anyone; the release file appeared at the end. The first test of the download on a real Colab T4 worked (see Step 1).
+
+**The RTX 4090 version (ordered by the owner on 2026-11-29, NOT BUILT YET):**
+- The T4 file is made for architecture 75. A 4090 is Ada (architecture 89). The T4 file carries portable code that a newer card can translate on first start, so it would probably run on a 4090, but with a slow first start and the older code paths: unverified.
+- Plan: give the workflow an `arch` input (default 75; 89 for the 4090) so the file name becomes `sd-server-<tag>-sm<arch>-cuda13.tgz` and is added to the same release; run it once with 89 (about 30 to 40 minutes, estimated); make the launcher choose by the GPU's compute capability (`nvidia-smi --query-gpu=compute_cap --format=csv,noheader`: 7.5 gives sm75, 8.9 gives sm89, anything else compiles).
+- A possible third file: CUDA 12 with the CUDA runtime linked inside the program, for machines whose installed CUDA or driver is older (Kaggle's is unknown, so the CUDA 13 file may not run there). Not planned in detail.
+- Nothing of this can be tested without renting a 4090 (the Hostinger GPU page listed RTX 4090 24 GB at Rs.116 per hour and RTX 5090 at Rs.177 per hour, billed while you hold it; its terms and whether we get a root terminal and outgoing connections are not known). The 4090's speed is also only an estimate: about 6 to 12 s per plain 576x1024 image and 20 to 30 s with references (T4 measured: 29 s and about 90 s), so about 300 to 600 plain images per hour.
+
+## Automating the start-up (planned; the owner wants it fully automatic)
+Free sessions end after about 1.5 hours, so the start-up must be repeatable without a person. Rules: no key is ever typed (the VoiceStudio script makes its own); the Google sign-in is done once by the owner in a dedicated Chrome profile; the script waits for real signals (never fixed delays); it stops and reports on a CAPTCHA or the "usage limits" dialog; it falls back to Kaggle, then to the Microsoft voices and the slow local FLUX.
+
+Page elements found by reading the Colab page (more stable than screen positions, which move when Chrome shows the "started debugging this browser" bar):
+- `colab-connect-button`: its `shadowRoot` holds the real button; clicking the inner `colab-toolbar-button` connects. Its text reads `Connect T4`, `Reconnect T4` or `more_horiz Connecting`.
+- `colab-run-button` (one per cell, in order), `.cell` (one per cell), `colab-cell-toolbar` (the trash icon deletes the selected cell).
+- Menus: Runtime, then "Run all", "Manage sessions" (lists sessions), "Disconnect and delete runtime" (opens a confirmation with a "Yes" button).
+- A "Terminal" button at the bottom left opens an xterm panel: click it, type a command, press Return. The terminal is a canvas, so its text is not in the page: type `grep ... /content/vs-run.log | tail` and take a screenshot to read it.
+- The FLUX cell's output IS readable as text: lines like `[17:55:17] FLUX_PUBLIC_URL=https://...`; filter by the current hour to skip stale output.
+- Dialog "Cannot connect to GPU backend ... usage limits in Colab" with buttons Close and Connect without GPU: stop there; never click the buy button.
+
 ## What each file does
 | File | Role |
 |---|---|
-| `kaggle/flux-server.sh` | FLUX launcher (build or restore, models, server, tunnel, heartbeat) |
-| `kaggle/voicestudio-server.sh` | VoiceStudio launcher (install, server, tunnel, heartbeat) |
+| `kaggle/flux-server.sh` | FLUX launcher (Drive copy, else GitHub release, else compile; models, server, test image, tunnel, heartbeat) |
+| `kaggle/voicestudio-server.sh` | VoiceStudio launcher (install, server, generates its own key, tunnel, heartbeat); runs on Colab or Kaggle |
+| `.github/workflows/build-sd-server.yml` | Builds the FLUX server program on GitHub and publishes it as a release file |
 | `backend/src/providers/fluxLocal.ts` | The app's FLUX client |
 | `backend/src/providers/voicestudio.ts` | The app's VoiceStudio client; word timings from VoiceStudio's transcription, falling back to speech span |
 | `backend/src/net/reachable.ts`, `httpx.ts` | Pick a Cloudflare address that really answers (see below) |
@@ -148,6 +173,8 @@ Verified for real (live server or real services):
 | `backend/scripts/check-gpu.ts`, `flux-bench.ts`, `voice-sample.ts` | Check, measure, and sample |
 
 ## Drive cache: what is saved and why only some of it
+**Superseded on 2026-11-28:** Drive is not used by the normal start-up any more (the GitHub release replaced the FLUX cache, and VoiceStudio never fitted). The launchers still use Drive if a notebook happens to mount it, and the numbers below explain why VoiceStudio is not cached.
+
 Measured on 2026-11-28:
 
 | Item | Size | Cached? |
@@ -162,7 +189,11 @@ Measured on 2026-11-28:
 The Drive had only 2.9 GB free, so VoiceStudio is **not** cached: each fresh session costs about 5.5 minutes (4 for packages, 1.5 for the model). The script checks free space before saving and says "not saving ... Drive has N MB free" instead of failing, so if you free about 9 GB on Drive it will start saving the environment by itself.
 
 ## Things that went wrong, and the fix
-- **A Colab session ends by itself** after about 2 hours of this use ("Runtime disconnected"). Both tunnels then answer Cloudflare error 530 and a new session starts empty. Start again from Step 0.
+- **A Colab session ends by itself** after about 1.5 to 2 hours ("Runtime disconnected", the page also shows "Saving failed" and the terminal "[disconnected]"). Both tunnels then answer Cloudflare error 530 and a new session starts empty. Start again from Step 1. This is why the start-up should be automated.
+- **"You cannot currently connect to a GPU due to usage limits in Colab"** (2026-11-29): the free GPU allowance was used up after a day of repeated sessions. It resets after some hours. Do not buy compute units to get around it; use Kaggle (own free quota, needs a sign-in in the browser) or wait.
+- **"Connecting to T4 (Python 3)" or "Allocating runtime" never finishing** (seen twice): Runtime menu, "Disconnect and delete runtime", confirm, reload the page, connect again. Note that this deletes the runtime. Opening "Manage sessions" shows whether a stale session is held.
+- **Two tabs of the same notebook** (one yours, one automated) make Colab say "Automatic saving failed. This file was updated remotely or in another tab" and block navigation with a "Leave site?" dialog (the automation had to force it). Keep one tab.
+- **The GitHub build looked stuck in the browser** only because the log page is long; the job's steps and the compile percentage are readable from the page text or from GitHub's public API (`/repos/<owner>/<repo>/actions/runs/<id>/jobs`).
 - **Cloudflare error 1033** means the tunnel name exists but nothing is connected. It happens when the script that owns the tunnel was stopped (for example by Ctrl+C in the terminal). Restart the script.
 - **Terminal says `[disconnected]`**: only the window lost its connection. Close its tab, click Terminal again. The `nohup` job keeps running.
 - **Stray keys in the Terminal** (typed by hand or by a browser agent) can stop the script. Never type into the terminal that runs it; use a second terminal window for checks.
@@ -170,10 +201,17 @@ The Drive had only 2.9 GB free, so VoiceStudio is **not** cached: each fresh ses
 - **This PC reached only one of two Cloudflare addresses.** The operating system's name lookup kept returning a dead address while a direct DNS query returned two. `reachable.ts` tests each address and `httpx.ts` uses the one that answers. Node's built-in `fetch` cannot do this, so the tunnels are not called through it.
 - **This PC's internet was about 50 KB/s** to GitHub, Hugging Face and PyPI on 2026-11-28, so big downloads (the 2.4 GB model, Python packages) must happen on Colab, which downloads at 25 to 45 MB/s.
 - **A Python script that talks to the voice server needs `import "dotenv/config"`** to read the key from `backend/.env`; only the backend server loads it automatically.
-- **Browser automation was unreliable** (tab groups changed between calls, and the "started debugging this browser" bar shifts the page down about 70 pixels, so clicks land in the wrong place). Colab steps are easier to do by hand.
+- **Browser automation was unreliable at first** (tab groups changed between calls, and the "started debugging this browser" bar shifts the page down about 70 pixels, so clicks land in the wrong place). What worked: refresh the tab list right before each action, address page elements instead of screen positions (see "Automating the start-up"), and read results from the page text with a small script, not screenshots.
+- **Secrets:** an AI assistant will not type an API key or password into a web page even when told to. That is why the VoiceStudio script generates its own key. The Drive permission click and any Google or GitHub sign-in are the owner's.
 - **Colab terms:** the free tier restricts serving web services and Stable-Diffusion-style use. The owner was told and chose to use it.
 
-## Status when this was written (2026-11-28)
+## Status (updated 2026-11-29)
+- **GitHub build done and used:** release `sd-server-master-1111-6874e49` (T4, CUDA 13, 51 MB) published after a 22-minute run; the Colab FLUX start-up with it took under 2 minutes (see Step 1). The VoiceStudio script was run too: the packages installed and "VoiceStudio is up" appeared (the tunnel address line was not read before the session ended). After that the Colab runtime expired and the free GPU quota ran out (see "Things that went wrong"), so **no GPU server is running now**; the app's saved addresses are dead. Backend, frontend and this project's database (port 3307) are running on this PC.
+- **Not done yet:** the RTX 4090 (sm89) build, the automation, a full end-to-end test of everything, the Hindi voice quality (still unsolved), and the final video.
+- **Final video:** the owner allowed Veoframe for one complete Hindi video at the very end, after everything is tested (project 14 stays untouched).
+- Full state, rules and the ordered task list: `docs/HANDOFF-2026-11-29.md`.
+
+## Earlier status (2026-11-28)
 - FLUX build on Colab was still compiling (not finished), so no new FLUX address existed yet.
 - VoiceStudio server was running, the OmniVoice model was installed (3.27 GB, 13 files) and its licence accepted. The first three samples were made with the single default voice (Urdu male narrator, Urdu female, Hindi narrator; about 250 s for each of the first two, 13.8 s for the Hindi one): each had only 2 word timings, because no ASR model was installed yet.
 - Then: Whisper large-v3 Turbo was installed and five voices were created and saved in the app (`storage/voice-settings.json`). The owner chose **Hindi instead of Urdu**: Hindi is now the default and the only non-English choice in the new-project and channel menus (the backend still supports Urdu for projects 13 and 14).
