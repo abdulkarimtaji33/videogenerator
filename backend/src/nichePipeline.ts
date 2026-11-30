@@ -37,7 +37,8 @@ const IMAGE_CONCURRENCY = Number(process.env.SHOT_CONCURRENCY || 3);
  * checks made in code (repeated word, wrong script, bad or missing Roman caption) stop a run. Story, prompt and continuity issues always do. */
 export function blocksVideo(i: { area?: string; problem: string }): boolean {
   if (i.area !== "language") return true;
-  return /repeats the word|native script|Roman/i.test(i.problem);
+  // Code-checked faults, and meaning lost in translation (an event or action in the English line that the spoken line leaves out): those change the story.
+  return /repeats (the|a) word|native script|Roman|omit|missing|leaves? out|left out|does not (say|mention|include)|not (said|mentioned|translated)|dropp?ed|lost|mistranslat|different meaning|changes? the meaning/i.test(i.problem);
 }
 
 export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";

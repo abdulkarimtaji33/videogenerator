@@ -383,7 +383,7 @@ export async function runProjectVideo(projectId: number): Promise<{ file: string
     tr.begin("qa");
     await setStage(projectId, "qa");
     const qa = await qaShort(built.file, plan, path.join(P.runDir, "frames"), { edit: plan.edit ?? null, ass: built.ass ?? null, words: built.words ?? null, speechSeconds: plan.narration.mode === "tts" ? spoken.reduce((n, r) => n + Math.min(r.seconds, plan.clips.find((c) => c.id === r.clipId)?.seconds ?? r.seconds), 0) : undefined });
-    const report = { checks: qa.checks, loudness: qa.loudness, frames: qa.frames, warnings: built.warnings, narrationTooLong: tooLong, editReview: review };
+    const report = { checks: qa.checks, loudness: qa.loudness, frames: qa.frames, sheets: qa.sheets, warnings: built.warnings, narrationTooLong: tooLong, editReview: review };
     await query("UPDATE projects SET final_video_path = ?, qa_status = ?, qa_report = ?, chapters = ? WHERE id = ?", [
       path.relative(SHORTS_ROOT, built.file).replace(/\\/g, "/"), // "shorts/<id>/final/<file>.mp4", served at /api/media/...
       qa.ok ? "passed" : "failed",

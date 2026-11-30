@@ -40,6 +40,8 @@ const StoryCheckSchema = z.object({
   complication: Beat.optional(),
   twist: Beat.optional(),
   ending: Beat.optional(),
+  /** What the LAST shot shows or says that the shot before it did not. The reviewer must name it; "nothing" means the ending only restates the twist. */
+  endingNewThing: z.object({ newThing: z.string().nullish().transform((v) => v ?? ""), addsNew: z.boolean().catch(true) }).optional(),
   ideaRequirements: z
     .array(z.object({ requirement: z.string().default(""), met: z.boolean().catch(false), evidence: z.string().nullish().transform((v) => v ?? "") }))
     .default([]),
@@ -78,6 +80,10 @@ export function deriveIssues(sc: StoryCheck | undefined, kind: PlanKind): PlanIs
     } else if ((k === "startingEvent" || k === "choiceOrWish") && b.shownOnScreen === false) {
       out.push({ shot: b.shot, area: "story", severity: "block", problem: `${label} is only said in words in shot ${b.shot}, never shown on screen.`, fix: `Make the onScreen text of shot ${b.shot} show it happening.` });
     }
+  }
+  const en = sc.endingNewThing;
+  if (en && (en.addsNew === false || /^(nothing|none|n\/a|-)?$/i.test(en.newThing.trim()))) {
+    out.push({ shot: sc.ending?.shot ?? null, area: "story", severity: "fix", problem: "The last shot only restates the twist: it shows or says nothing new compared with the shot before it.", fix: "Make the last shot a new final beat: a character's reaction, a joke, a new turn or a visual punchline that was not shown yet." });
   }
   for (const r of sc.ideaRequirements) {
     if (!r.met) out.push({ shot: null, area: "story", severity: "block", problem: `The idea asks for "${r.requirement}" but the plan does not do it${r.evidence ? ` (${r.evidence})` : ""}.`, fix: "Change the shots so this requirement is met." });
@@ -207,7 +213,7 @@ export function buildPackage(ctx: PlanContext) {
   };
 }
 
-const REVIEW_SYSTEM = [
+export const REVIEW_SYSTEM = [
   "You are the editor-in-chief who approves the PLAN of a short animated video BEFORE any picture, clip or voice is made. Making media costs money and time, so find every problem now.",
   "You receive the complete plan as JSON: the idea, the brief and anchors, the hook, the title and description, and for every shot the spoken line, the caption, the speaker, what is on screen and the EXACT image prompt and video prompt that will be sent to the image and video models. You do not see media: judge the words only.",
   "Check ALL of these, shot by shot and as a whole:",
@@ -222,7 +228,7 @@ const REVIEW_SYSTEM = [
   "Be specific and short. For each issue give the shot number (null for the whole plan), the area, what is wrong, and exactly how to fix it. Do not invent problems: when something is fine, say nothing about it.",
   "HOW TO WORK (do it in this order, in the JSON you return): (1) 'walkthrough': one line per shot, 'shot N: what is on screen / who says what / what changed in the story'. (2) 'storyCheck': for each story beat give the shot number that carries it, whether it is SHOWN on screen (not only said in a line), and a short piece of evidence from the plan; when no shot carries a beat, put shot null. Also list every requirement of the idea with met true or false and evidence, the place of each shot, and every place that changes between neighbouring shots with whether the story needs it. (3) 'issues' and the verdict, which must agree with your own evidence.",
   "Be a strict editor. Most first drafts have real problems and a perfect plan is rare: score 100 only if every beat, every requirement and every prompt passed your evidence check; a missing beat, an unshown key event, an unmet requirement or a drifting place means a score below 70 and verdict 'fix'.",
-  'Reply with ONLY JSON: {"walkthrough": [string], "storyCheck": {"setup": {"shot": number|null, "shownOnScreen": boolean, "evidence": string}, "startingEvent": {same}, "choiceOrWish": {same}, "complication": {same}, "twist": {same}, "ending": {same}, "ideaRequirements": [{"requirement": string, "met": boolean, "evidence": string}], "placeByShot": [string], "placeChanges": [{"fromShot": number, "toShot": number, "justifiedByStory": boolean, "note": string}]}, "verdict": "pass"|"fix", "score": 0-100, "summary": one or two sentences, "issues": [{"shot": number|null, "area": "story"|"continuity"|"prompts"|"dialogue"|"language"|"safety"|"timing"|"packaging", "severity": "block"|"fix"|"note", "problem": string, "fix": string}]}. For an explainer leave the beats out of storyCheck and fill only ideaRequirements.',
+  'Reply with ONLY JSON: {"walkthrough": [string], "storyCheck": {"setup": {"shot": number|null, "shownOnScreen": boolean, "evidence": string}, "startingEvent": {same}, "choiceOrWish": {same}, "complication": {same}, "twist": {same}, "ending": {same}, "endingNewThing": {"newThing": "what the LAST shot shows or says that the shot before it did NOT (write nothing if it only repeats or extends the twist)", "addsNew": boolean}, "ideaRequirements": [{"requirement": string, "met": boolean, "evidence": string}], "placeByShot": [string], "placeChanges": [{"fromShot": number, "toShot": number, "justifiedByStory": boolean, "note": string}]}, "verdict": "pass"|"fix", "score": 0-100, "summary": one or two sentences, "issues": [{"shot": number|null, "area": "story"|"continuity"|"prompts"|"dialogue"|"language"|"safety"|"timing"|"packaging", "severity": "block"|"fix"|"note", "problem": string, "fix": string}]}. For an explainer leave the beats out of storyCheck and fill only ideaRequirements.',
 ].join("\n");
 
 const REPAIR_SYSTEM = [
@@ -372,6 +378,14 @@ function dropRepeats(text: string): string {
   return out.join(" ");
 }
 
+/** True when the Roman caption has a word doubled that the spoken line does not double (dropping the repeat makes the word counts equal). */
+export function captionRepeatFault(spoken: string | undefined, roman: string | undefined): boolean {
+  if (!spoken || !roman) return false;
+  const count = (t: string) => t.trim().split(/\s+/).filter(Boolean).length;
+  const dropped = dropRepeats(roman);
+  return dropped !== roman.trim() && count(roman) > count(spoken) && count(dropped) === count(spoken);
+}
+
 /**
  * Fixes in code what a program can fix for certain, before and after the model reviews (the model had found "jaadui jaadui"
  * twice on project 16 and the video still went out with it): a word repeated next to itself in the line and in its caption.
@@ -380,14 +394,11 @@ export function autoFix(ctx: PlanContext): { ctx: PlanContext; changes: string[]
   const changes: string[] = [];
   const shots = ctx.script.shots.map((s) => {
     const next = { ...s };
-    for (const k of ["narration", "spoken", "roman"] as const) {
-      const v = next[k];
-      if (typeof v !== "string" || !v) continue;
-      const fixed = dropRepeats(v);
-      if (fixed !== v.trim()) {
-        next[k] = fixed;
-        changes.push(`shot ${s.index}: removed a repeated word from ${k}`);
-      }
+    // Only a caption that says a word twice while the spoken line says it once is a fault ("JAADUI JAADUI": the voice said it once). A doubled word
+    // that is in the spoken line too is correct language (Hindi/Urdu "धीरे धीरे", "dheere dheere") and is never touched; neither is the spoken text itself.
+    if (captionRepeatFault(s.spoken, s.roman)) {
+      next.roman = dropRepeats(s.roman as string);
+      changes.push(`shot ${s.index}: removed a word the caption repeated but the voice says once`);
     }
     return next;
   });
@@ -405,12 +416,8 @@ export function deterministicIssues(ctx: PlanContext): PlanIssue[] {
   const strip = (w: string) => w.replace(/[.,!?।؟،"'“”]/g, "");
   const script = ctx.language === "hi" ? /[ऀ-ॿ]/ : ctx.language === "ur" ? /[؀-ۿ]/ : null;
   for (const s of ctx.script.shots) {
-    const words = (s.spoken ?? s.narration).trim().split(/\s+/);
-    for (let i = 1; i < words.length; i++) {
-      if (strip(words[i]).length > 1 && strip(words[i]) === strip(words[i - 1])) {
-        out.push({ shot: s.index, area: "language", severity: "fix", problem: `The line repeats the word "${strip(words[i])}" twice in a row.`, fix: "Remove the repeated word (in the spoken line and in the caption)." });
-        break;
-      }
+    if (captionRepeatFault(s.spoken, s.roman)) {
+      out.push({ shot: s.index, area: "language", severity: "fix", problem: "The caption repeats a word that the spoken line says only once.", fix: "Remove the repeated word from the caption so it matches the voice." });
     }
     if (script && s.spoken) {
       if (!script.test(s.spoken)) out.push({ shot: s.index, area: "language", severity: "fix", problem: "The spoken line is not written in the native script of the language.", fix: "Write the spoken line in the native script." });

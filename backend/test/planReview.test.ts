@@ -141,14 +141,14 @@ describe("deterministicIssues (no model involved)", () => {
       script: {
         ...script,
         shots: [
-          shot(1, { spoken: "एक ऐसा जादुई जादुई तोहफा", roman: "ek aisa jadui jadui tohfa" }),
+          shot(1, { spoken: "एक ऐसा जादुई तोहफा", roman: "ek aisa jadui jadui tohfa" }),
           shot(2, { spoken: "this is English", roman: "this is English" }),
           shot(3, { spoken: "नमस्ते दोस्तो", roman: "नमस्ते दोस्तो" }),
         ],
       } as Script,
     };
     const text = deterministicIssues(bad).map((i) => `${i.shot}:${i.problem}`).join("\n");
-    expect(text).toMatch(/1:The line repeats the word "जादुई"/);
+    expect(text).toMatch(/1:The caption repeats a word that the spoken line says only once/);
     expect(text).toMatch(/2:The spoken line is not written in the native script/);
     expect(text).toMatch(/3:The Roman caption contains characters that are not plain Roman letters/);
   });
@@ -208,12 +208,19 @@ describe("reviewPlan control flow", () => {
 
 describe("autoFix and the story checks in code", () => {
   const withShots = (shots: ScriptShot[]): PlanContext => ({ ...ctx, script: { ...script, shots } });
-  it("removes a word said twice in a row from the line and its caption, and records it", () => {
-    const r = autoFix(withShots([shot(1, { spoken: "ek jaadui jaadui lalten", roman: "ek jaadui jaadui lalten", narration: "a magic magic lantern" })]));
+  it("removes a word only from a caption that repeats it while the voice says it once, and records it", () => {
+    const r = autoFix(withShots([shot(1, { spoken: "एक जादुई लालटेन", roman: "ek jaadui jaadui lalten", narration: "a magic lantern" })]));
     expect(r.ctx.script.shots[0].roman).toBe("ek jaadui lalten");
-    expect(r.ctx.script.shots[0].spoken).toBe("ek jaadui lalten");
-    expect(r.ctx.script.shots[0].narration).toBe("a magic lantern");
-    expect(r.changes.length).toBe(3);
+    expect(r.ctx.script.shots[0].spoken).toBe("एक जादुई लालटेन");
+    expect(r.changes.length).toBe(1);
+  });
+  it("never touches a doubled word that the spoken line has too (correct Hindi/Urdu, English)", () => {
+    const sh = shot(1, { spoken: "वह धीरे धीरे चला", roman: "wah dheere dheere chala", narration: "he walked very very slowly" });
+    const r = autoFix(withShots([sh]));
+    expect(r.changes).toEqual([]);
+    expect(r.ctx.script.shots[0].spoken).toBe("वह धीरे धीरे चला");
+    expect(r.ctx.script.shots[0].roman).toBe("wah dheere dheere chala");
+    expect(r.ctx.script.shots[0].narration).toBe("he walked very very slowly");
   });
   it("leaves a clean plan untouched", () => {
     const r = autoFix(ctx);
@@ -237,5 +244,18 @@ describe("blocksVideo", () => {
     expect(blocksVideo({ area: "language", problem: "The Hindi word chosen is less natural." })).toBe(false);
     expect(blocksVideo({ area: "language", problem: 'The line repeats the word "x" twice in a row.' })).toBe(true);
     expect(blocksVideo({ area: "story", problem: "Anything" })).toBe(true);
+    expect(blocksVideo({ area: "language", problem: "The Hindi line leaves out that they laughed." })).toBe(true);
+    expect(blocksVideo({ area: "language", problem: "The spoken line omits the laughing from the English line." })).toBe(true);
+  });
+});
+
+describe("ending must add something new", () => {
+  it("flags a last shot that only restates the twist, and passes one that adds a new beat", () => {
+    const base = { shot: 5, shownOnScreen: true, evidence: "x" };
+    const mk = (endingNewThing: any) => ({ setup: { ...base, shot: 1 }, startingEvent: { ...base, shot: 1 }, choiceOrWish: { ...base, shot: 3 }, complication: { ...base, shot: 2 }, twist: { ...base, shot: 4 }, ending: base, endingNewThing, ideaRequirements: [], placeByShot: [], placeChanges: [] });
+    const bad = deriveIssues(mk({ newThing: "nothing", addsNew: false }) as any, "story");
+    expect(bad.some((i) => i.severity === "fix" && /only restates the twist/.test(i.problem) && i.shot === 5)).toBe(true);
+    const good = deriveIssues(mk({ newThing: "the lantern sneezes one last frog onto Dadaji's head", addsNew: true }) as any, "story");
+    expect(good.some((i) => /only restates/.test(i.problem))).toBe(false);
   });
 });

@@ -23,12 +23,19 @@ describe("pacing", () => {
     expect(r).toEqual({ before: 16, after: 11.9 });
   });
   it("coverage rises after trimming", () => {
-    const p = plan([{ id: "a", seconds: 8, narration: "x" }]);
-    const spoken = [{ clipId: "a", seconds: 3.6, room: 7, fits: true }];
+    const ids = ["a", "b", "c", "d"];
+    const p = plan(ids.map((id) => ({ id, seconds: 8, narration: "x" })));
+    const spoken = ids.map((id) => ({ clipId: id, seconds: 3.6, room: 7, fits: true }));
     const before = speechCoverage(p, spoken);
     trimClipsToSpeech(p, spoken);
     expect(speechCoverage(p, spoken)).toBeGreaterThan(before);
     expect(speechCoverage(p, spoken)).toBeGreaterThan(0.7);
+  });
+  it("the LAST shot plays on after its line so the closing action can finish (project 19 lost its frog finale)", () => {
+    const p = plan([{ id: "a", seconds: 8, narration: "x" }, { id: "b", seconds: 8, narration: "y" }]);
+    trimClipsToSpeech(p, [{ clipId: "a", seconds: 3.6, room: 7, fits: true }, { clipId: "b", seconds: 3.6, room: 7, fits: true }]);
+    expect(p.clips[0].seconds).toBe(4.5);
+    expect(p.clips[1].seconds).toBe(6.4);
   });
   it("VoiceStudio carries clearly more words per shot than Edge", () => {
     expect(maxSpokenWords("hi", "voicestudio")).toBeGreaterThan(maxSpokenWords("hi", "edge") + 5);

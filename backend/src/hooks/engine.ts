@@ -81,7 +81,7 @@ function compareHooks(a: RankedHook, b: RankedHook): number {
   return Number(b.report.passed) - Number(a.report.passed) || b.report.score - a.report.score || a.report.words - b.report.words;
 }
 
-function systemPrompt(format: HookFormat): string {
+export function hookSystemPrompt(format: HookFormat): string {
   const shortRules =
     "Each hook line is spoken in about 3 seconds: at most 12 words, reading level fifth grade or below.";
   const longRules = "Each hook line is the first spoken line of a long video: at most 28 words, reading level eighth grade or below.";
@@ -119,7 +119,7 @@ function isStoryNiche(ctx: HookContext): boolean {
   }
 }
 
-function userPrompt(ctx: HookContext): string {
+export function hookUserPrompt(ctx: HookContext): string {
   const count = ctx.count ?? 10;
   return [
     `Topic: ${ctx.topic}`,
@@ -175,7 +175,7 @@ export async function factCheckHooks(cands: HookCandidate[], facts: string[]): P
 }
 
 export async function generateHooks(ctx: HookContext): Promise<{ ranked: RankedHook[]; best: RankedHook; rounds: number; factChecked: boolean }> {
-  const raw = await generateText(systemPrompt(ctx.format), userPrompt(ctx));
+  const raw = await generateText(hookSystemPrompt(ctx.format), hookUserPrompt(ctx));
   const recent = recentHookTypes();
   const factChecked = !!ctx.facts?.length;
   let ranked = rankHooks(await factCheckHooks(parseCandidates(raw), ctx.facts ?? []), { format: ctx.format, title: ctx.title, recentTypes: recent });
@@ -188,9 +188,9 @@ export async function generateHooks(ctx: HookContext): Promise<{ ranked: RankedH
     const best = ranked[0];
     const problems = best.report.checks.filter((c) => !c.ok).map((c) => `- ${c.message}`).join("\n");
     const fixRaw = await generateText(
-      systemPrompt(ctx.format),
+      hookSystemPrompt(ctx.format),
       [
-        userPrompt({ ...ctx, count: 1 }),
+        hookUserPrompt({ ...ctx, count: 1 }),
         `Rewrite this hook so it passes every rule. Keep type '${best.type}'.`,
         `Current line: ${best.line}`,
         `Current visual: ${best.visual}`,

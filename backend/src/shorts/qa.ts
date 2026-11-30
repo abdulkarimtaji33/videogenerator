@@ -25,6 +25,8 @@ export interface QaResult {
   checks: QaCheck[];
   info: ProbeInfo;
   frames: string[];
+  /** Contact sheets: one picture every 2 s tiled 6x2 (12 frames per sheet), so a whole video can be read at a glance. */
+  sheets: string[];
   loudness: { integrated: number; truePeak: number } | null;
 }
 
@@ -134,5 +136,13 @@ export async function qaShort(file: string, plan: ShortPlan | null, frameDir: st
     const r = await run(FFMPEG, ["-hide_banner", "-y", "-ss", String(t), "-i", file, "-frames:v", "1", "-vf", "scale=360:-1", out]);
     if (r.code === 0) frames.push(out);
   }
-  return { ok: checks.every((c) => c.ok), checks, info, frames, loudness };
+  // Contact sheets: the way to "watch" a video without playing it. One frame every 2 s, 6 x 2 per sheet (24 s), at most 4 sheets.
+  const sheets: string[] = [];
+  const sheetCount = Math.min(4, Math.max(1, Math.ceil(info.duration / 24)));
+  for (let i = 0; i < sheetCount; i++) {
+    const out = path.join(frameDir, `sheet-${i}.png`);
+    const r = await run(FFMPEG, ["-hide_banner", "-y", "-ss", String(i * 24), "-t", "24", "-i", file, "-vf", "fps=1/2,scale=270:480,tile=6x2", "-frames:v", "1", out]);
+    if (r.code === 0 && fs.existsSync(out)) sheets.push(out);
+  }
+  return { ok: checks.every((c) => c.ok), checks, info, frames, sheets, loudness };
 }

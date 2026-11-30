@@ -98,7 +98,7 @@ interface Cast {
   gender: "male" | "female";
 }
 
-function system(lang: LanguageId, cast: Cast[]): string {
+export function system(lang: LanguageId, cast: Cast[]): string {
   const L = LANGUAGE_LABEL[lang];
   const script = lang === "ur" ? "Urdu script (Arabic letters, right to left)" : "Devanagari script";
   const region = lang === "ur" ? "Pakistan" : "India";
@@ -124,7 +124,7 @@ function system(lang: LanguageId, cast: Cast[]): string {
   ].join("\n");
 }
 
-function userPrompt(shots: ScriptShot[], note = ""): string {
+export function userPrompt(shots: ScriptShot[], note = ""): string {
   return [
     ...shots.map((s) => `${s.index}. [${s.role}] on screen: ${s.visual.slice(0, 140)} | characters on screen: ${s.anchorKeys.join(", ") || "none"} | English: ${s.narration}`),
     note,
